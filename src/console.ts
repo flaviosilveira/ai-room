@@ -608,7 +608,10 @@ export async function runConsole(
       body: JSON.stringify({ room }),
     }).catch(() => undefined);
 
+  // Lines typed here are already on screen; an answer from the questions popup is not.
+  const typedHere = new Set<string>();
   const say = async (draft: { message: string; attachmentIds: string[] }) => {
+    typedHere.add(draft.message.trim());
     try {
       const response = await fetch(`${options.baseUrl}/say`, {
         method: "POST",
@@ -787,13 +790,13 @@ export async function runConsole(
         if (event === "message") {
           const message = payload as MessageInfo;
           lastMessageId = Math.max(lastMessageId, message.id);
-          // Don't echo the line the user just typed back at them.
           // With a lead, the human hears the lead talking to the human or the whole room.
           const aside =
             message.origin === "agent" &&
             leads.size > 0 &&
             (!leads.has(message.agent) || Boolean(message.to?.length && !message.to.includes(me)));
-          if (!(message.origin === "human" && message.agent === me) && (showAll || !aside)) {
+          const typed = message.origin === "human" && message.agent === me && typedHere.delete(message.content.trim());
+          if (!typed && (showAll || !aside)) {
             emit(rl, renderMessage(message));
           }
         } else if (event === "status") {
