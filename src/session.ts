@@ -300,7 +300,7 @@ export function openAskPopup(driver: MultiplexerDriver, session: string, client?
   const target = client || mux(driver, ["list-clients", "-t", session, "-F", "#{client_name}"]).out.split("\n")[0];
   if (!target) return false;
   const quoted = `'${session.replace(/'/g, "'\\''")}'`;
-  return mux(driver, ["display-popup", "-c", target, "-w", "80%", "-h", "50%", "-T", " questions for you ", "-E", `${self} _ask ${quoted}`]).ok;
+  return mux(driver, ["display-popup", "-c", target, "-w", "80%", "-h", "70%", "-T", " questions for you ", "-E", `${self} _ask ${quoted}`]).ok;
 }
 
 export function mux(

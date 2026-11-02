@@ -1,8 +1,10 @@
+import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import readline from "node:readline/promises";
 import { openDb, defaultDbPath } from "./db/index.js";
 import { VERSION } from "./version.js";
+import { onPath } from "./platform.js";
 import {
   roomCharter,
   roomExists,
@@ -709,6 +711,18 @@ function paneMenu(session: string): void {
  * The questions modal: the lead's open [FOR YOU] questions one at a time,
  * answered in place. Enter on an empty line leaves one for later.
  */
+/** A long question would scroll its start out of the popup, so it opens in less from the top. */
+function showQuestion(text: string): void {
+  const rows = process.stdout.rows ?? 24;
+  const cols = process.stdout.columns ?? 80;
+  const height = text.split("\n").reduce((sum, line) => sum + Math.max(1, Math.ceil(line.length / cols)), 0);
+  if (height < rows - 2 || !onPath("less")) {
+    console.log(text);
+    return;
+  }
+  spawnSync("less", ["-RXK", "-Psarrows scroll, q to answer"], { input: text, stdio: ["pipe", "inherit", "inherit"] });
+}
+
 async function askQuestions(session: string): Promise<void> {
   const tmux = detectMultiplexer("tmux");
   const room = tmux && session ? mux(tmux, ["show-options", "-t", session, "-qv", ROOM_TAG]).out : "";
@@ -730,7 +744,7 @@ async function askQuestions(session: string): Promise<void> {
         return;
       }
       console.clear();
-      console.log(`${next.agent} asks${questions.length > 1 ? ` (${questions.length} open)` : ""}:\n\n${next.text}\n`);
+      showQuestion(`${next.agent} asks${questions.length > 1 ? ` (${questions.length} open)` : ""}:\n\n${next.text}\n`);
       const answer = (await rl.question(`#${next.n} (Enter: later) > `)).trim();
       if (!answer) {
         later.add(next.n);
@@ -970,7 +984,6 @@ switch (cmd) {
     console.log(`          (in ${webTokenPath()}; --rotate makes a new one and signs everyone out)`);
     let tunnel = tunnelStatus();
     if (process.argv.includes("--tunnel") && !tunnel) {
-      const { onPath } = await import("./invite.js");
       if (!onPath("cloudflared")) {
         console.error("\ncloudflared is not installed: brew install cloudflared (macOS) or see");
         console.error("https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/downloads/");
