@@ -437,6 +437,11 @@ export async function runConsole(
     completer: (line: string) => completeSlash(line, skills),
   });
   backspaceWidth = () => composer.backspaceWidth(rl.line.slice(0, rl.cursor));
+  // Ctrl+C clears the line as in a shell; closing the console is /quit.
+  rl.on("SIGINT", () => {
+    rl.write(null, { ctrl: true, name: "e" });
+    rl.write(null, { ctrl: true, name: "u" });
+  });
 
 
   const stopBracketedPaste = () => {

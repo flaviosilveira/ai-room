@@ -6,7 +6,7 @@ import { TOOL_NAMES } from "./catalog.js";
 import { hookStatus } from "./hooks.js";
 import { LAUNCHERS, filesCommand, onPath } from "./invite.js";
 import { TOOL_CHECKS, toolInstalled } from "./presets.js";
-import { detectMultiplexer, clipboardCommand, tmuxBin } from "./session.js";
+import { detectMultiplexer, clipboardCommand, mux, tmuxBin, tmuxSocket } from "./session.js";
 import { claudeDir, claudeJson, codexDir } from "./platform.js";
 
 /**
@@ -119,6 +119,22 @@ export async function runChecks(port: number, home = os.homedir()): Promise<Chec
     detail: !tmux ? "not installed; agents run detached" : tmuxOld ? `${tmuxVersion}: the pane workspace needs tmux 3.2 or later` : "pane workspace available",
     fix: tmux && !tmuxOld ? undefined : process.platform === "darwin" ? "brew install tmux" : "install tmux 3.2 or later (Ubuntu 22.04+ and Debian 12+ ship it: sudo apt install tmux)",
   });
+
+  if (tmux) {
+    const orphans = mux(tmux, ["list-clients", "-F", "#{client_pid} #{client_tty}"])
+      .out.split("\n")
+      .filter((line) => line && spawnSync("ps", ["-o", "ppid=", "-p", line.split(" ")[0]], { encoding: "utf8" }).stdout.trim() === "1")
+      .map((line) => line.split(" ")[1]);
+    if (orphans.length) {
+      add({
+        section: "server",
+        name: "attached terminals",
+        level: "fail",
+        detail: `${orphans.join(", ")}: the shell there reads the keyboard too, so keys split and tmux can freeze`,
+        fix: `tmux -L ${tmuxSocket()} detach-client -t <tty>, then attach again from that terminal`,
+      });
+    }
+  }
 
   for (const [harness, launcher] of Object.entries(LAUNCHERS)) {
     const present = onPath(launcher.bin);

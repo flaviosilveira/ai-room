@@ -913,10 +913,16 @@ export function attachWorkspace(
   // is intended here, so the variable is dropped for the child only.
   const env = { ...process.env };
   if (!options.insideMultiplexer) delete env.TMUX;
+  // If this process dies first, the client is orphaned and the shell reads the
+  // same terminal: keystrokes split between them and tmux can block on a read.
+  const signals = ["SIGINT", "SIGTERM", "SIGHUP", "SIGQUIT"] as const;
+  const ignore = () => {};
+  for (const signal of signals) process.on(signal, ignore);
   const result = spawnSync(driver.bin(), [...driver.base(), ...attachArgv(driver, session, options)], {
     stdio: "inherit",
     env,
   });
+  for (const signal of signals) process.off(signal, ignore);
   if (result.error) return { ok: false, error: result.error.message };
   return result.status === 0
     ? { ok: true }

@@ -849,7 +849,7 @@ switch (cmd) {
       process.exit(1);
     }
     await (await import("./console.js")).runConsole(arg, { baseUrl: `http://127.0.0.1:${port()}` });
-    break;
+    process.exit(0);
   case "agents":
     agents(arg);
     break;
