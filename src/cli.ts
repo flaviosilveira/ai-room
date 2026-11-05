@@ -1,10 +1,13 @@
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
+import type { Transform } from "node:stream";
 import readline from "node:readline/promises";
 import { openDb, defaultDbPath } from "./db/index.js";
 import { VERSION } from "./version.js";
 import { onPath } from "./platform.js";
+import { ENABLE_BRACKETED_PASTE } from "./paste.js";
 import {
   roomCharter,
   roomExists,
@@ -713,6 +716,25 @@ function paneMenu(session: string): void {
  * The questions modal: the lead's open [FOR YOU] questions one at a time,
  * answered in place. Enter on an empty line leaves one for later.
  */
+function editInPopup(file: string | null | undefined, text: string, pasteStream: Transform | null): void {
+  const editor = editorCommand();
+  if (!editor) return void console.log("no vim or nvim on PATH.");
+  let target = file;
+  if (!target) {
+    target = path.join(os.tmpdir(), `ai-room-question-${process.pid}.md`);
+    fs.writeFileSync(target, text);
+  }
+  if (pasteStream) process.stdin.unpipe(pasteStream);
+  process.stdin.setRawMode?.(false);
+  spawnSync(editor[0], [...editor.slice(1), target], { stdio: "inherit" });
+  if (pasteStream) {
+    process.stdin.setRawMode?.(true);
+    process.stdin.pipe(pasteStream);
+    process.stdout.write(ENABLE_BRACKETED_PASTE);
+  }
+  if (!file) fs.rmSync(target, { force: true });
+}
+
 function copyToClipboard(text: string): void {
   const command = clipboardCommand();
   if (command) spawnSync("sh", ["-c", command], { input: text });
@@ -737,8 +759,8 @@ async function askQuestions(session: string): Promise<void> {
   if (!room) return;
   const base = `http://127.0.0.1:${port()}`;
   const later = new Set<number>();
-  const { Composer, draftAttachments } = await import("./console.js");
-  const { createPasteStream, ENABLE_BRACKETED_PASTE, DISABLE_BRACKETED_PASTE } = await import("./paste.js");
+  const { Composer, draftAttachments, mentionedFiles } = await import("./console.js");
+  const { createPasteStream, DISABLE_BRACKETED_PASTE } = await import("./paste.js");
   const composer = new Composer();
   const pasteStream = process.stdin.isTTY ? createPasteStream({ backspaceWidth: (): number => composer.backspaceWidth(rl.line.slice(0, rl.cursor)) }) : null;
   if (pasteStream) {
@@ -765,13 +787,18 @@ async function askQuestions(session: string): Promise<void> {
       console.clear();
       const earlier = next.context?.length ? `${next.agent} said before:\n\n${next.context.join("\n\n")}\n\n${"─".repeat(40)}\n\n` : "";
       const shown = `${earlier}${next.agent} asks${questions.length > 1 ? ` (${questions.length} open)` : ""}:\n\n${next.text}\n`;
-      showQuestion(shown);
-      const prompt = `#${next.n} (Enter: later, /copy, Ctrl+V: image) > `;
+      const files = mentionedFiles([...(next.context ?? []), next.text].join("\n"), process.cwd());
+      const listed = files.map((file, i) => `/open ${i + 1}  ${path.relative(process.cwd(), file) || file}`).join("\n");
+      showQuestion(listed ? `${shown}\n${listed}\n` : shown);
+      const prompt = `#${next.n} (Enter: later, /copy, /open, Ctrl+V: image) > `;
       let answer = composer.takeAll((await rl.question(prompt)).trim());
-      // A popup has no copy mode, so the mouse cannot select its text.
-      while (answer.message === "/copy" && !answer.attachmentIds.length) {
-        copyToClipboard(shown);
-        answer = composer.takeAll((await rl.question(`copied. ${prompt}`)).trim());
+      for (;;) {
+        const [command, arg] = answer.attachmentIds.length ? [] : answer.message.split(/\s+/);
+        if (command === "/copy") copyToClipboard(shown);
+        // A popup has no copy mode; in Vim the mouse selects and y copies. :q comes back here.
+        else if (command === "/open") editInPopup(arg ? files[Number(arg) - 1] : null, shown, pasteStream);
+        else break;
+        answer = composer.takeAll((await rl.question(`${command === "/copy" ? "copied. " : ""}${prompt}`)).trim());
       }
       if (!answer.message && !answer.attachmentIds.length) {
         later.add(next.n);

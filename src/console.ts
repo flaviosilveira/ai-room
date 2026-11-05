@@ -1,4 +1,6 @@
 import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { fileURLToPath } from "node:url";
 import readline from "node:readline";
 import { spawnSync } from "node:child_process";
@@ -25,9 +27,11 @@ import {
   sessionName,
   setPaneVisible,
   typeIntoPane,
+  toggleFilesTab,
+  openInEditorPane,
   workspaceName,
 } from "./session.js";
-import { closeRoom, harnessFor } from "./invite.js";
+import { closeRoom, editorCommand, harnessFor } from "./invite.js";
 import { LiveTracker, renderLive } from "./live.js";
 import { STATUS_STALE_MS } from "./wait.js";
 import {
@@ -201,6 +205,7 @@ ${C.bold}Commands${C.reset}
   ${C.bold}/close yes${C.reset}         close the room's panes and sessions (history and charter stay)
   ${C.bold}/paste${C.reset}             paste the clipboard: image, copied file or text (same as Ctrl+V or Alt+V)
   ${C.bold}/file <path>${C.reset}       attach a file (image, pdf or text)
+  ${C.bold}/open${C.reset} [n|path]     open a file an agent mentioned in the files tab's editor
   ${C.bold}/show${C.reset}              list what is pasted and attached in the draft
   ${C.bold}/kb${C.reset}                the room's knowledge base and updates waiting; /kb <n>, /kb approve|reject <n>, /kb all, /kb reject all, /kb use <name>
   ${C.bold}/usage [days]${C.reset}      tokens each agent of this room spent (Claude, Codex; plan window for Codex)
@@ -220,7 +225,7 @@ alone; start it with @codex (or @codex @agy) for someone else, @all for everyone
  */
 export const CONSOLE_COMMANDS = [
   "attach", "agents", "all", "who", "panes", "hide", "show", "remove", "add", "approve", "allow", "deny", "skills", "reload",
-  "detach", "close", "paste", "file", "clear", "usage", "kb", "help", "quit",
+  "detach", "close", "paste", "file", "open", "clear", "usage", "kb", "help", "quit",
 ];
 
 /**
@@ -383,6 +388,21 @@ export function draftAttachments(
   });
 
   return { attachFile, attachClipboard };
+}
+
+/** Files a message names that exist, relative to the room's directory: what /open offers. */
+export function mentionedFiles(text: string, cwd: string, home = os.homedir()): string[] {
+  const found = new Set<string>();
+  for (const [raw] of text.matchAll(/[\w@~./-]*[\w@~-][/.][\w@./-]*\w/g)) {
+    if (!raw.includes("/") && !/\.\w{1,8}$/.test(raw)) continue;
+    const file = raw.startsWith("~/") ? path.join(home, raw.slice(2)) : path.resolve(cwd, raw);
+    try {
+      if (fs.statSync(file).isFile()) found.add(file);
+    } catch {
+      /* not a file */
+    }
+  }
+  return [...found];
 }
 
 const CONFIRMATIONS = new Set(["sim", "yes", "y", "s", "--confirm", "confirmar"]);
@@ -703,6 +723,22 @@ export async function runConsole(
     warn: (text) => emit(rl, text),
   });
 
+  const openable: string[] = [];
+  const openFile = (arg: string) => {
+    const file = /^\d+$/.test(arg) ? openable[Number(arg) - 1] : arg && path.resolve(process.cwd(), arg.replace(/^~(?=\/)/, os.homedir()));
+    if (!file) {
+      emit(rl, openable.length ? openable.map((f, i) => `  /open ${i + 1}  ${path.relative(process.cwd(), f) || f}`).join("\n") : `${C.dim}no file mentioned yet; /open <path>${C.reset}`);
+      return;
+    }
+    if (!driver || !sessionExists(driver, workspace)) {
+      emit(rl, `${C.warn}/open needs the room's tmux workspace.${C.reset}`);
+      return;
+    }
+    const opened = openInEditorPane(driver, workspace, [file], editorCommand());
+    const shown = opened.ok ? toggleFilesTab(driver, workspace, "") : opened;
+    if (!shown.ok) emit(rl, `${C.warn}could not open: ${shown.error}${C.reset}`);
+  };
+
   // --- live feed -----------------------------------------------------------
   let alerted = "";
   // With a lead the human hears one voice; teammates' messages stay in the
@@ -820,6 +856,13 @@ export async function runConsole(
           const typed = message.origin === "human" && message.agent === me && typedHere.delete(message.content.trim());
           if (!typed && (showAll || !aside)) {
             emit(rl, renderMessage(message));
+            if (message.origin === "agent") {
+              const numbered = mentionedFiles(message.content, process.cwd()).map((file) => {
+                if (!openable.includes(file)) openable.push(file);
+                return `/open ${openable.indexOf(file) + 1} ${path.relative(process.cwd(), file) || file}`;
+              });
+              if (numbered.length) emit(rl, `${C.dim}  ${numbered.join("   ")}${C.reset}`);
+            }
           }
         } else if (event === "status") {
           const participants = payload as ParticipantView[];
@@ -1060,6 +1103,9 @@ export async function runConsole(
           break;
         case "close":
           close(rest);
+          break;
+        case "open":
+          openFile(rest.join(" "));
           break;
         case "paste":
           attachClipboard();

@@ -70,3 +70,19 @@ describe("questions for the human", () => {
     expect(config).not.toMatch(/bind-key C-a /);
   });
 });
+
+describe("files a message mentions", () => {
+  it("offers the paths that exist, relative to the room", async () => {
+    const { mentionedFiles } = await import("../src/console.js");
+    const fs = await import("node:fs");
+    const os = await import("node:os");
+    const path = await import("node:path");
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "mentioned-"));
+    fs.mkdirSync(path.join(root, "docs"));
+    fs.writeFileSync(path.join(root, "docs", "plan.md"), "");
+    fs.writeFileSync(path.join(root, "README.md"), "");
+    const text = "Plan in `docs/plan.md` (see README.md, docs/plan.md:12); not in src/missing.ts, nor e.g. or 1.5.";
+    expect(mentionedFiles(text, root)).toEqual([path.join(root, "docs", "plan.md"), path.join(root, "README.md")]);
+    fs.rmSync(root, { recursive: true });
+  });
+});
