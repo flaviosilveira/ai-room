@@ -934,6 +934,8 @@ export interface OpenQuestion {
   messageId: number;
   agent: string;
   text: string;
+  /** What the asker said since the human last spoke: a question often points at "the plan above". */
+  context?: string[];
 }
 
 const QUESTION = /\[FOR YOU #(\d+)\]/g;
@@ -980,7 +982,18 @@ export function openQuestions(db: Database.Database, room: string, now = Date.no
       else if (open.size === 1) open.clear();
     }
   }
-  return [...open.values()].sort((a, b) => a.n - b.n);
+  const before = db.prepare(
+    `SELECT content FROM messages
+      WHERE room = ? AND agent = ? AND id < ?
+        AND id > COALESCE((SELECT MAX(id) FROM messages WHERE room = ? AND agent = 'human' AND id < ?), 0)
+      ORDER BY id DESC LIMIT 3`
+  );
+  return [...open.values()]
+    .sort((a, b) => a.n - b.n)
+    .map((q) => {
+      const context = (before.all(room, q.agent, q.messageId, room, q.messageId) as { content: string }[]).map((m) => m.content.trim()).reverse();
+      return context.length ? { ...q, context } : q;
+    });
 }
 
 export function roomMessageCount(db: Database.Database, room: string): number {

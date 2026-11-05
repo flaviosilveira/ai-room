@@ -29,6 +29,20 @@ describe("questions for the human", () => {
     db.close();
   });
 
+  it("brings what the asker said since the human last spoke", () => {
+    const db = openDb(":memory:");
+    roomJoin(db, { room: "r", agent: "human" });
+    roomJoin(db, { room: "r", agent: "claude", role: "lead" });
+    roomJoin(db, { room: "r", agent: "codex" });
+    roomSend(db, { room: "r", agent: "claude", message: "old news" });
+    roomSend(db, { room: "r", agent: "human", message: "go on", origin: "human" });
+    roomSend(db, { room: "r", agent: "claude", message: "Plan: (1) probe (2) query", to: ["codex"] });
+    roomSend(db, { room: "r", agent: "codex", message: "agreed" });
+    roomSend(db, { room: "r", agent: "claude", message: "[FOR YOU #1] Go with the plan above?", to: ["human"] });
+    expect(openQuestions(db, "r")[0].context).toEqual(["Plan: (1) probe (2) query"]);
+    db.close();
+  });
+
   it("closes every #n in one answer, on the lead's [CLOSED #n], and after a day", () => {
     const db = openDb(":memory:");
     roomJoin(db, { room: "r", agent: "human" });

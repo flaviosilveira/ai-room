@@ -740,10 +740,11 @@ async function askQuestions(session: string): Promise<void> {
   }
   const rl: readline.Interface = readline.createInterface({ input: pasteStream ?? process.stdin, output: process.stdout, terminal: true });
   draftAttachments(rl, composer, pasteStream, { baseUrl: base, room, warn: (text) => console.log(`\n${text}`) });
+  rl.on("SIGINT", () => process.exit(0));
   try {
     for (;;) {
       const { questions = [] } = (await (await fetch(`${base}/questions?room=${encodeURIComponent(room)}`)).json()) as {
-        questions?: { n: number; agent: string; text: string }[];
+        questions?: { n: number; agent: string; text: string; context?: string[] }[];
       };
       const next = questions.find((q) => !later.has(q.n));
       if (!next) {
@@ -754,7 +755,8 @@ async function askQuestions(session: string): Promise<void> {
         return;
       }
       console.clear();
-      showQuestion(`${next.agent} asks${questions.length > 1 ? ` (${questions.length} open)` : ""}:\n\n${next.text}\n`);
+      const earlier = next.context?.length ? `${next.agent} said before:\n\n${next.context.join("\n\n")}\n\n${"─".repeat(40)}\n\n` : "";
+      showQuestion(`${earlier}${next.agent} asks${questions.length > 1 ? ` (${questions.length} open)` : ""}:\n\n${next.text}\n`);
       const answer = composer.takeAll((await rl.question(`#${next.n} (Enter: later, Ctrl+V: image) > `)).trim());
       if (!answer.message && !answer.attachmentIds.length) {
         later.add(next.n);
@@ -910,7 +912,7 @@ switch (cmd) {
   }
   case "_ask":
     await askQuestions(arg);
-    break;
+    process.exit(0);
   case "doctor": {
     const { renderChecks, runChecks } = await import("./doctor.js");
     const checks = await runChecks(port());
