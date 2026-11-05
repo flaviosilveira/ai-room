@@ -24,6 +24,7 @@ import {
   INSTALL_HINT,
   attachWorkspace,
   canAttach,
+  clipboardCommand,
   detectMultiplexer,
   insideWorkspaceServer,
   liveSessions,
@@ -39,6 +40,7 @@ import {
   openInEditorPane,
   sessionName,
   workspaceName,
+  tmuxSocket,
 } from "./session.js";
 import { TOOL_CATALOG } from "./catalog.js";
 import { missingTools } from "./presets.js";
@@ -711,6 +713,12 @@ function paneMenu(session: string): void {
  * The questions modal: the lead's open [FOR YOU] questions one at a time,
  * answered in place. Enter on an empty line leaves one for later.
  */
+function copyToClipboard(text: string): void {
+  const command = clipboardCommand();
+  if (command) spawnSync("sh", ["-c", command], { input: text });
+  else spawnSync("tmux", ["-L", tmuxSocket(), "load-buffer", "-w", "-"], { input: text });
+}
+
 /** A long question would scroll its start out of the popup, so it opens in less from the top. */
 function showQuestion(text: string): void {
   const rows = process.stdout.rows ?? 24;
@@ -756,8 +764,15 @@ async function askQuestions(session: string): Promise<void> {
       }
       console.clear();
       const earlier = next.context?.length ? `${next.agent} said before:\n\n${next.context.join("\n\n")}\n\n${"─".repeat(40)}\n\n` : "";
-      showQuestion(`${earlier}${next.agent} asks${questions.length > 1 ? ` (${questions.length} open)` : ""}:\n\n${next.text}\n`);
-      const answer = composer.takeAll((await rl.question(`#${next.n} (Enter: later, Ctrl+V: image) > `)).trim());
+      const shown = `${earlier}${next.agent} asks${questions.length > 1 ? ` (${questions.length} open)` : ""}:\n\n${next.text}\n`;
+      showQuestion(shown);
+      const prompt = `#${next.n} (Enter: later, /copy, Ctrl+V: image) > `;
+      let answer = composer.takeAll((await rl.question(prompt)).trim());
+      // A popup has no copy mode, so the mouse cannot select its text.
+      while (answer.message === "/copy" && !answer.attachmentIds.length) {
+        copyToClipboard(shown);
+        answer = composer.takeAll((await rl.question(`copied. ${prompt}`)).trim());
+      }
       if (!answer.message && !answer.attachmentIds.length) {
         later.add(next.n);
         continue;
