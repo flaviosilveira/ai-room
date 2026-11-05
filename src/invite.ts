@@ -356,7 +356,7 @@ export function editorCommand(
 ): string[] | null {
   if (env.AI_ROOM_EDITOR) return ["sh", "-c", env.AI_ROOM_EDITOR];
   const bin = ["vim", "nvim"].find(has);
-  return bin ? [bin, "-c", "set hidden", "-c", "autocmd VimEnter * silent! NERDTreeClose", ...vimCopyArgs()] : null;
+  return bin ? [bin, "-c", "set hidden mouse=a", "-c", "autocmd VimEnter * silent! NERDTreeClose", ...vimCopyArgs()] : null;
 }
 
 /**
