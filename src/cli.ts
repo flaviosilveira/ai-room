@@ -729,7 +729,17 @@ async function askQuestions(session: string): Promise<void> {
   if (!room) return;
   const base = `http://127.0.0.1:${port()}`;
   const later = new Set<number>();
-  const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
+  const { Composer, draftAttachments } = await import("./console.js");
+  const { createPasteStream, ENABLE_BRACKETED_PASTE, DISABLE_BRACKETED_PASTE } = await import("./paste.js");
+  const composer = new Composer();
+  const pasteStream = process.stdin.isTTY ? createPasteStream({ backspaceWidth: (): number => composer.backspaceWidth(rl.line.slice(0, rl.cursor)) }) : null;
+  if (pasteStream) {
+    process.stdin.setRawMode?.(true);
+    process.stdin.pipe(pasteStream);
+    process.stdout.write(ENABLE_BRACKETED_PASTE);
+  }
+  const rl: readline.Interface = readline.createInterface({ input: pasteStream ?? process.stdin, output: process.stdout, terminal: true });
+  draftAttachments(rl, composer, pasteStream, { baseUrl: base, room, warn: (text) => console.log(`\n${text}`) });
   try {
     for (;;) {
       const { questions = [] } = (await (await fetch(`${base}/questions?room=${encodeURIComponent(room)}`)).json()) as {
@@ -745,15 +755,15 @@ async function askQuestions(session: string): Promise<void> {
       }
       console.clear();
       showQuestion(`${next.agent} asks${questions.length > 1 ? ` (${questions.length} open)` : ""}:\n\n${next.text}\n`);
-      const answer = (await rl.question(`#${next.n} (Enter: later) > `)).trim();
-      if (!answer) {
+      const answer = composer.takeAll((await rl.question(`#${next.n} (Enter: later, Ctrl+V: image) > `)).trim());
+      if (!answer.message && !answer.attachmentIds.length) {
         later.add(next.n);
         continue;
       }
       const sent = await fetch(`${base}/say`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ room, agent: "human", message: `#${next.n} ${answer}` }),
+        body: JSON.stringify({ room, agent: "human", message: `#${next.n} ${answer.message}`, attachmentIds: answer.attachmentIds }),
       });
       if (!sent.ok) {
         await rl.question(`not sent (${sent.status}); Enter to close `);
@@ -762,6 +772,7 @@ async function askQuestions(session: string): Promise<void> {
     }
   } finally {
     rl.close();
+    if (pasteStream) process.stdout.write(DISABLE_BRACKETED_PASTE);
   }
 }
 

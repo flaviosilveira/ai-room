@@ -320,6 +320,71 @@ export class Composer {
   }
 }
 
+/**
+ * Pastes, Ctrl+V and dropped files enter the line as tokens; uploads start at
+ * once, so a bad file is refused while the human is still composing.
+ */
+export function draftAttachments(
+  rl: { write(data: string): void },
+  composer: Composer,
+  pasteStream: NodeJS.EventEmitter | null,
+  { baseUrl, room, warn }: { baseUrl: string; room: string; warn: (text: string) => void }
+) {
+  const upload = async (bytes: Buffer, name: string) => {
+    try {
+      const response = await fetch(
+        `${baseUrl}/attachments?room=${encodeURIComponent(room)}&name=${encodeURIComponent(name)}`,
+        { method: "POST", headers: { "Content-Type": "application/octet-stream" }, body: new Uint8Array(bytes) }
+      );
+      const body = (await response.json().catch(() => ({}))) as { attachment?: AttachmentInfo; error?: string };
+      if (!response.ok || !body.attachment) {
+        warn(`${C.warn}attachment refused: ${body.error ?? response.status}${C.reset}`);
+        return;
+      }
+      rl.write(composer.attach(body.attachment));
+    } catch (error) {
+      warn(`${C.warn}server unreachable: ${error instanceof Error ? error.message : error}${C.reset}`);
+    }
+  };
+
+  const attachFile = (file: string) => {
+    try {
+      const { bytes, name } = readAttachableFile(file);
+      void upload(bytes, name);
+    } catch (error) {
+      warn(`${C.warn}could not attach: ${error instanceof Error ? error.message : error}${C.reset}`);
+    }
+  };
+
+  // A token enters the line where the cursor is; Backspace takes it out whole.
+  const stagePaste = (paste: string) => rl.write(composer.stage(paste));
+
+  // Ctrl+V pastes whatever the clipboard holds: an image or a copied file
+  // becomes an attachment, text lands in the draft like any paste.
+  const attachClipboard = () => {
+    const clip = readClipboard();
+    if (clip.kind === "image") void upload(clip.bytes, clip.name);
+    else if (clip.kind === "file") attachFile(clip.path);
+    else if (clip.kind === "text") {
+      if (clip.text.trim()) stagePaste(normalizePaste(clip.text));
+    } else warn(`${C.dim}${clip.reason}${C.reset}`);
+  };
+
+  pasteStream?.on("clipboard", attachClipboard);
+
+  pasteStream?.on("paste", (paste: string) => {
+    if (!paste.trim()) return;
+    const dropped = pastedFilePath(paste);
+    if (dropped) {
+      attachFile(dropped);
+      return;
+    }
+    stagePaste(paste);
+  });
+
+  return { attachFile, attachClipboard };
+}
+
 const CONFIRMATIONS = new Set(["sim", "yes", "y", "s", "--confirm", "confirmar"]);
 
 export function closeConfirmed(args: string[]): boolean {
@@ -632,58 +697,10 @@ export async function runConsole(
     }
   };
 
-  // Uploaded as soon as it is staged, so a bad file is refused while the
-  // human is still composing; Enter then only ties the ids to the message.
-  const upload = async (bytes: Buffer, name: string) => {
-    try {
-      const response = await fetch(
-        `${options.baseUrl}/attachments?room=${encodeURIComponent(room)}&name=${encodeURIComponent(name)}`,
-        { method: "POST", headers: { "Content-Type": "application/octet-stream" }, body: new Uint8Array(bytes) }
-      );
-      const body = (await response.json().catch(() => ({}))) as { attachment?: AttachmentInfo; error?: string };
-      if (!response.ok || !body.attachment) {
-        emit(rl, `${C.warn}attachment refused: ${body.error ?? response.status}${C.reset}`);
-        return;
-      }
-      rl.write(composer.attach(body.attachment));
-    } catch (error) {
-      emit(rl, `${C.warn}server unreachable: ${error instanceof Error ? error.message : error}${C.reset}`);
-    }
-  };
-
-  const attachFile = (file: string) => {
-    try {
-      const { bytes, name } = readAttachableFile(file);
-      void upload(bytes, name);
-    } catch (error) {
-      emit(rl, `${C.warn}could not attach: ${error instanceof Error ? error.message : error}${C.reset}`);
-    }
-  };
-
-  // A token enters the line where the cursor is; Backspace takes it out whole.
-  const stagePaste = (paste: string) => rl.write(composer.stage(paste));
-
-  // Ctrl+V pastes whatever the clipboard holds: an image or a copied file
-  // becomes an attachment, text lands in the draft like any paste.
-  const attachClipboard = () => {
-    const clip = readClipboard();
-    if (clip.kind === "image") void upload(clip.bytes, clip.name);
-    else if (clip.kind === "file") attachFile(clip.path);
-    else if (clip.kind === "text") {
-      if (clip.text.trim()) stagePaste(normalizePaste(clip.text));
-    } else emit(rl, `${C.dim}${clip.reason}${C.reset}`);
-  };
-
-  pasteStream?.on("clipboard", attachClipboard);
-
-  pasteStream?.on("paste", (paste: string) => {
-    if (!paste.trim()) return;
-    const dropped = pastedFilePath(paste);
-    if (dropped) {
-      attachFile(dropped);
-      return;
-    }
-    stagePaste(paste);
+  const { attachFile, attachClipboard } = draftAttachments(rl, composer, pasteStream, {
+    baseUrl: options.baseUrl,
+    room,
+    warn: (text) => emit(rl, text),
   });
 
   // --- live feed -----------------------------------------------------------
