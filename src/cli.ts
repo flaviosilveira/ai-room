@@ -759,7 +759,7 @@ async function askQuestions(session: string): Promise<void> {
   if (!room) return;
   const base = `http://127.0.0.1:${port()}`;
   const later = new Set<number>();
-  const { Composer, draftAttachments, mentionedFiles } = await import("./console.js");
+  const { Composer, draftAttachments, mentionedFiles, answerApprovals } = await import("./console.js");
   const { createPasteStream, DISABLE_BRACKETED_PASTE } = await import("./paste.js");
   const composer = new Composer();
   const pasteStream = process.stdin.isTTY ? createPasteStream({ backspaceWidth: (): number => composer.backspaceWidth(rl.line.slice(0, rl.cursor)) }) : null;
@@ -790,15 +790,28 @@ async function askQuestions(session: string): Promise<void> {
       const files = mentionedFiles([...(next.context ?? []), next.text].join("\n"), process.cwd());
       const listed = files.map((file, i) => `/open ${i + 1}  ${path.relative(process.cwd(), file) || file}`).join("\n");
       showQuestion(listed ? `${shown}\n${listed}\n` : shown);
-      const prompt = `#${next.n} (Enter: later, /copy, /open, Ctrl+V: image) > `;
+      const prompt = `#${next.n} (Enter: later, /allow, /deny, /copy, /open, Ctrl+V: image) > `;
       let answer = composer.takeAll((await rl.question(prompt)).trim());
       for (;;) {
-        const [command, arg] = answer.attachmentIds.length ? [] : answer.message.split(/\s+/);
-        if (command === "/copy") copyToClipboard(shown);
+        const [command, ...args] = answer.attachmentIds.length ? [] : answer.message.split(/\s+/);
+        let note = "";
+        if (command === "/copy") {
+          copyToClipboard(shown);
+          note = "copied. ";
+        }
         // A popup has no copy mode; in Vim the mouse selects and y copies. :q comes back here.
-        else if (command === "/open") editInPopup(arg ? files[Number(arg) - 1] : null, shown, pasteStream);
-        else break;
-        answer = composer.takeAll((await rl.question(`${command === "/copy" ? "copied. " : ""}${prompt}`)).trim());
+        else if (command === "/open") editInPopup(args[0] ? files[Number(args[0]) - 1] : null, shown, pasteStream);
+        else if (command === "/allow" || command === "/deny") {
+          const result = await answerApprovals(room, command === "/allow" ? "allow" : "deny", args);
+          console.log(result.text);
+          if (result.decided.length) {
+            void fetch(`${base}/wake`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ room }) }).catch(() => undefined);
+            // Answers the question too, so it leaves the popup; the ids go without # so they close nothing else.
+            answer = { message: `${command === "/allow" ? "allowed" : "denied"} ${result.decided.join(", ")}`, attachmentIds: [] };
+            break;
+          }
+        } else break;
+        answer = composer.takeAll((await rl.question(`${note}${prompt}`)).trim());
       }
       if (!answer.message && !answer.attachmentIds.length) {
         later.add(next.n);

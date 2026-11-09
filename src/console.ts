@@ -407,6 +407,54 @@ export function mentionedFiles(text: string, cwd: string, home = os.homedir()): 
 
 const CONFIRMATIONS = new Set(["sim", "yes", "y", "s", "--confirm", "confirmar"]);
 
+/** /allow and /deny, shared by the console and the questions popup. */
+export async function answerApprovals(room: string, cmd: "allow" | "deny", args: string[]): Promise<{ text: string; decided: number[] }> {
+  const [approvals, dbModule] = await Promise.all([import("./approvals.js"), import("./db/index.js")]);
+  const db = dbModule.openDb();
+  try {
+    // A bare /allow only lists: approving has to name the requests, or say all.
+    const pending = approvals.pendingApprovals(db, room);
+    const everything = args[0]?.toLowerCase() === "all";
+    // All at once is fine for the lead's kind; the human's kind is shown and confirmed first.
+    if (everything && cmd === "allow" && pending.some((a) => a.tier === "human") && !CONFIRMATIONS.has((args[1] ?? "").toLowerCase())) {
+      return {
+        decided: [],
+        text:
+          `${C.warn}these include production, secrets or data leaving the machine:${C.reset}\n` +
+          pending.filter((a) => a.tier === "human").map((a) => `  #${a.id} ${a.agent}: ${a.action.slice(0, 160)}`).join("\n") +
+          `\n${C.dim}confirm with${C.reset} ${C.bold}/allow all yes${C.reset}${C.dim}, or answer them one by one${C.reset}`,
+      };
+    }
+    const ids = everything ? pending.map((a) => a.id) : args.map((word) => Number(word.replace(/^#/, "")));
+    if (everything && !ids.length) return { decided: [], text: `${C.dim}nothing waiting for your approval.${C.reset}` };
+    if (!ids.length || ids.some((id) => !Number.isInteger(id))) {
+      const line = (a: (typeof pending)[number]) =>
+        `  #${a.id} ${a.agent}: ${a.action.length > 160 ? `${a.action.slice(0, 160)}…` : a.action}` +
+        `${a.reason ? ` ${C.dim}(${a.reason})${C.reset}` : ""}${a.tier === "lead" ? ` ${C.dim}[the lead may answer]${C.reset}` : ""}`;
+      return {
+        decided: [],
+        text: pending.length
+          ? `${C.dim}waiting:${C.reset}\n${pending.map(line).join("\n")}\n${C.dim}/allow <n> [n…] · /allow all · /deny <n> [n…] · /deny all${C.reset}`
+          : `${C.dim}nothing waiting for your approval.${C.reset}`,
+      };
+    }
+    const lines: string[] = [];
+    const decided: number[] = [];
+    for (const id of ids) {
+      const result = approvals.decideApproval(db, room, id, cmd === "allow");
+      if (result.ok) decided.push(id);
+      lines.push(
+        result.ok
+          ? `${C.dim}${cmd === "allow" ? "allowed once" : "denied"}: #${id} ${result.approval.agent}: ${result.approval.action}${C.reset}`
+          : `${C.warn}${result.error}${C.reset}`
+      );
+    }
+    return { text: lines.join("\n"), decided };
+  } finally {
+    db.close();
+  }
+}
+
 export function closeConfirmed(args: string[]): boolean {
   return args.some((arg) => CONFIRMATIONS.has(arg.toLowerCase()));
 }
@@ -998,52 +1046,9 @@ export async function runConsole(
           break;
         case "allow":
         case "deny":
-          void Promise.all([import("./approvals.js"), import("./db/index.js")]).then(([approvals, dbModule]) => {
-            const db = dbModule.openDb();
-            try {
-              // A bare /allow only lists: approving has to name the requests, or say all.
-              const pending = approvals.pendingApprovals(db, room);
-              const everything = rest[0]?.toLowerCase() === "all";
-              // All at once is fine for the lead's kind; the human's kind is shown and confirmed first.
-              if (everything && cmd === "allow" && pending.some((a) => a.tier === "human") && !CONFIRMATIONS.has((rest[1] ?? "").toLowerCase())) {
-                emit(
-                  rl,
-                  `${C.warn}these include production, secrets or data leaving the machine:${C.reset}\n` +
-                    pending.filter((a) => a.tier === "human").map((a) => `  #${a.id} ${a.agent}: ${a.action.slice(0, 160)}`).join("\n") +
-                    `\n${C.dim}confirm with${C.reset} ${C.bold}/allow all yes${C.reset}${C.dim}, or answer them one by one${C.reset}`
-                );
-                return;
-              }
-              const ids = everything ? pending.map((a) => a.id) : rest.map((word) => Number(word.replace(/^#/, "")));
-              if (everything && !ids.length) {
-                emit(rl, `${C.dim}nothing waiting for your approval.${C.reset}`);
-                return;
-              }
-              if (!ids.length || ids.some((id) => !Number.isInteger(id))) {
-                const line = (a: (typeof pending)[number]) =>
-                  `  #${a.id} ${a.agent}: ${a.action.length > 160 ? `${a.action.slice(0, 160)}…` : a.action}` +
-                  `${a.reason ? ` ${C.dim}(${a.reason})${C.reset}` : ""}${a.tier === "lead" ? ` ${C.dim}[the lead may answer]${C.reset}` : ""}`;
-                emit(
-                  rl,
-                  pending.length
-                    ? `${C.dim}waiting:${C.reset}\n${pending.map(line).join("\n")}\n${C.dim}/allow <n> [n…] · /allow all · /deny <n> [n…] · /deny all${C.reset}`
-                    : `${C.dim}nothing waiting for your approval.${C.reset}`
-                );
-                return;
-              }
-              for (const id of ids) {
-                const decided = approvals.decideApproval(db, room, id, cmd === "allow");
-                emit(
-                  rl,
-                  decided.ok
-                    ? `${C.dim}${cmd === "allow" ? "allowed once" : "denied"}: #${id} ${decided.approval.agent}: ${decided.approval.action}${C.reset}`
-                    : `${C.warn}${decided.error}${C.reset}`
-                );
-              }
-              wakeRoom();
-            } finally {
-              db.close();
-            }
+          void answerApprovals(room, cmd, rest).then((result) => {
+            emit(rl, result.text);
+            if (result.decided.length) wakeRoom();
           });
           break;
         case "remove":
