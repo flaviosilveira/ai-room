@@ -793,6 +793,11 @@ async function restore(args: string[]): Promise<void> {
   if (tabs.reused.length) console.log(`back in their tabs: ${tabs.reused.join(", ")}`);
   if (tabs.opened.length) console.log(`in new windows: ${tabs.opened.join(", ")}`);
   if (tabs.manual.length) console.log(`attach with:\n${tabs.manual.map((line) => `  ${line}`).join("\n")}`);
+  const tmux = detectMultiplexer("tmux");
+  if (tabs.here && tmux && canAttach()) {
+    console.log(`this tab: ${tabs.here}`);
+    attachWorkspace(tmux, workspaceName(tabs.here), { insideMultiplexer: insideWorkspaceServer() });
+  }
 }
 
 async function askQuestions(session: string): Promise<void> {

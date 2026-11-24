@@ -117,7 +117,7 @@ on run argv
         set n to n + 1
         set h to history of t
         if (length of h) > 20000 then set h to text -20000 thru -1 of h
-        set out to out & (id of w) & (ASCII character 31) & n & (ASCII character 31) & (busy of t) & (ASCII character 31) & h & (ASCII character 30)
+        set out to out & (id of w) & (ASCII character 31) & n & (ASCII character 31) & (busy of t) & (ASCII character 31) & (tty of t) & (ASCII character 31) & h & (ASCII character 30)
       end repeat
     end repeat
   end tell
@@ -141,6 +141,7 @@ interface Tab {
   window: string;
   index: string;
   busy: boolean;
+  tty: string;
   history: string;
 }
 
@@ -168,25 +169,37 @@ function attachLine(room: string): string {
   return [...cli, "attach", room].map(shellQuote).join(" ");
 }
 
+/** This process's terminal device, to tell its own tab from the others. */
+function ownTty(): string | null {
+  const result = spawnSync("tty", [], { stdio: ["inherit", "pipe", "ignore"], encoding: "utf8" });
+  return result.status === 0 ? result.stdout.trim() : null;
+}
+
 /**
  * Puts each room back in a terminal. On macOS Terminal the tabs it restored
  * after the crash are reused, each for the room it was showing; the rest get
  * windows of their own. Elsewhere the commands are printed.
  */
-export function reopenTerminals(rooms: string[]): { reused: string[]; opened: string[]; manual: string[] } {
+export function reopenTerminals(rooms: string[]): { reused: string[]; opened: string[]; manual: string[]; here: string | null } {
   const reused: string[] = [];
   const opened: string[] = [];
   if (process.platform !== "darwin" || process.env.TERM_PROGRAM !== "Apple_Terminal") {
-    return { reused, opened, manual: rooms.map(attachLine) };
+    return { reused, opened, manual: rooms.map(attachLine), here: null };
   }
   const listed = osascript(LIST_TABS, []);
   const tabs: Tab[] = listed.ok
     ? listed.out.split(RECORD).filter(Boolean).map((record) => {
-        const [window, index, busy, ...history] = record.split(FIELD);
-        return { window: window.trim(), index, busy: busy === "true", history: history.join(FIELD) };
+        const [window, index, busy, tty, ...history] = record.split(FIELD);
+        return { window: window.trim(), index, busy: busy === "true", tty, history: history.join(FIELD) };
       })
     : [];
   const left = new Set(rooms);
+  // The tab running this command was showing a room too; it goes back there
+  // once this command is done, instead of that room getting a new window.
+  const mine = ownTty();
+  const own = tabs.find((tab) => mine && tab.tty === mine);
+  const here = own ? roomInHistory(own.history, rooms) : null;
+  if (here) left.delete(here);
   for (const tab of tabs) {
     // A busy tab is running something, this command included; never type into it.
     if (tab.busy) continue;
@@ -200,7 +213,7 @@ export function reopenTerminals(rooms: string[]): { reused: string[]; opened: st
   for (const room of left) {
     if (osascript(RUN_IN_WINDOW, [attachLine(room)]).ok) opened.push(room);
   }
-  return { reused, opened, manual: [...left].filter((room) => !opened.includes(room)).map(attachLine) };
+  return { reused, opened, manual: [...left].filter((room) => !opened.includes(room)).map(attachLine), here };
 }
 
 export function homeRelative(dir: string): string {
