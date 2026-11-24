@@ -122,7 +122,9 @@ export function addAgent(
   const live = tmux && sessionExists(tmux, workspace);
   const panes = new Set(live ? paneStates(tmux, workspace).map((state) => state.agent) : []);
   const participants = roomWho(db, { room });
-  const present = panes.has(requested) || participants.some((p) => p.agent === requested && p.active);
+  // With a live workspace the pane is the truth: a participant whose pane died
+  // (a crash, a closed terminal) is still marked active, and /add brings it back.
+  const present = live ? panes.has(requested) : participants.some((p) => p.agent === requested && p.active);
 
   let agent = requested;
   if (present) {
