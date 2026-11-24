@@ -4,7 +4,7 @@ import fs from "node:fs";
 import { fileURLToPath } from "node:url";
 import os from "node:os";
 import path from "node:path";
-import { claudeJson, codexDir, onPath } from "./platform.js";
+import { claudeJson, codexDir, onPath, runnableBin } from "./platform.js";
 import {
   INSTALL_HINT,
   detectMultiplexer,
@@ -527,6 +527,8 @@ export function planWorkspace(
     filesCommand?: string[] | null;
     editorCommand?: string[] | null;
     profiles?: Record<string, LaunchProfile>;
+    /** Where the agents run, which decides the version a tool's shim picks. */
+    cwd?: string;
   } = {}
 ): WorkspacePlan {
   const panes: PaneSpec[] = [];
@@ -543,6 +545,7 @@ export function planWorkspace(
       missing.push(agent);
       continue;
     }
+    argv[0] = runnableBin(argv[0], options.cwd ?? process.cwd());
     panes.push({ title: agent, command: argv, env: { ...agentEnv(room, agent), ...profile.env } });
     launched.push(agent);
     const session = profile.resume ?? profile.sessionId;
@@ -591,7 +594,7 @@ export function openWorkspace(
 ): { plan: WorkspacePlan; result: WorkspaceResult } {
   const driver = detectMultiplexer("tmux");
   if (!driver) throw new Error(`tmux is required for the pane workspace. ${INSTALL_HINT}`);
-  const plan = planWorkspace(room, agents, options);
+  const plan = planWorkspace(room, agents, { ...options, cwd: options.cwd ?? process.cwd() });
   trustFolder(options.cwd ?? process.cwd(), new Set(plan.agents.map((agent) => harnessFor(agent))));
   const result = ensureWorkspace(
     driver,
