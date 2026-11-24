@@ -141,14 +141,17 @@ export function addAgent(
   roomSetCharter(db, { room, roster: [...roster.filter((e) => e.agent !== agent), entry] });
 
   if (!live) return { ok: true, agent, detail: `${agent} added to the roster; it starts with: ai-room attach ${room}` };
-  const { plan } = openWorkspace(room, [agent], {
-    monitor: false,
-    files: false,
-    profiles: { [agent]: launchProfile(entry) },
-    cwd: roomCharter(db, room)?.cwd ?? undefined,
-  });
-  if (plan.missing.length) return { ok: false, detail: `${LAUNCHERS[harness].bin} is not on PATH` };
+  const cwd = roomCharter(db, room)?.cwd ?? process.cwd();
+  const { plan } = openWorkspace(room, [agent], { monitor: false, files: false, profiles: { [agent]: launchProfile(entry) }, cwd });
+  const bin = LAUNCHERS[harness].bin;
+  if (plan.missing.length) return { ok: false, detail: `${bin} is not on PATH` };
   recordAgentSessions(db, room, plan.sessions);
+  // A version manager's shim is on PATH even where the tool is not installed;
+  // the pane then closes at once, and "launched" would be a lie.
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1500);
+  if (!paneStates(tmux, workspace).some((state) => state.agent === agent)) {
+    return { ok: false, detail: `${agent} exited as soon as it started; run \`${bin}\` in ${cwd} to see why` };
+  }
   return { ok: true, agent, detail: `${agent} launched in a new pane` };
 }
 
