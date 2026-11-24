@@ -1007,6 +1007,19 @@ export function roomExists(db: Database.Database, room: string): boolean {
   return Boolean(db.prepare(`SELECT 1 FROM rooms WHERE name = ?`).get(room));
 }
 
+export function recordAgentSessions(db: Database.Database, room: string, sessions: Record<string, string>): void {
+  const upsert = db.prepare(
+    `INSERT INTO agent_sessions (room, agent, session_id, updated_at) VALUES (?, ?, ?, ?)
+       ON CONFLICT(room, agent) DO UPDATE SET session_id = excluded.session_id, updated_at = excluded.updated_at`
+  );
+  for (const [agent, id] of Object.entries(sessions)) upsert.run(room, agent, id, Date.now());
+}
+
+export function agentSessions(db: Database.Database, room: string): Record<string, string> {
+  const rows = db.prepare(`SELECT agent, session_id FROM agent_sessions WHERE room = ?`).all(room) as { agent: string; session_id: string }[];
+  return Object.fromEntries(rows.map((row) => [row.agent, row.session_id]));
+}
+
 export function roomWho(
   db: Database.Database,
   params: { room: string }

@@ -150,6 +150,15 @@ function migrate(db: Database.Database): void {
       last_message_id INTEGER NOT NULL DEFAULT 0,
       PRIMARY KEY (room, agent)
     );
+
+    -- The harness session each agent was launched with, so a crash can resume it.
+    CREATE TABLE IF NOT EXISTS agent_sessions (
+      room TEXT NOT NULL,
+      agent TEXT NOT NULL,
+      session_id TEXT NOT NULL,
+      updated_at INTEGER NOT NULL,
+      PRIMARY KEY (room, agent)
+    );
   `);
 
   ensureColumn(db, "participants", "status", "TEXT NOT NULL DEFAULT 'working'");

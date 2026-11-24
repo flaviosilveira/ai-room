@@ -1,4 +1,5 @@
 import { spawn } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import { fileURLToPath } from "node:url";
 import os from "node:os";
@@ -28,6 +29,10 @@ export interface LaunchProfile {
   model?: string;
   effort?: Effort;
   env?: Record<string, string>;
+  /** Session id to start with, so the session can be found again after a crash. */
+  sessionId?: string;
+  /** Session id to continue instead of starting a new one. */
+  resume?: string;
 }
 
 export interface AgentLauncher {
@@ -40,6 +45,10 @@ export interface AgentLauncher {
   args: (prompt: string) => string[];
   /** Flags for a model and a reasoning effort, in this CLI's own words. */
   level: (profile: LaunchProfile) => string[];
+  /** Flags that start a new session under a chosen id. */
+  pinSession?: (id: string) => string[];
+  /** argv after the binary that continues session `id` with `prompt`. */
+  resume?: (id: string, prompt: string, level: string[]) => string[];
 }
 
 export const LAUNCHERS: Record<string, AgentLauncher> = {
@@ -47,6 +56,8 @@ export const LAUNCHERS: Record<string, AgentLauncher> = {
     bin: "claude",
     args: (prompt) => [...(gateInstalled("claude") ? ["--dangerously-skip-permissions"] : []), prompt],
     level: ({ model, effort }) => [...(model ? ["--model", model] : []), ...(effort ? ["--effort", effort] : [])],
+    pinSession: (id) => ["--session-id", id],
+    resume: (id, prompt, level) => [...level, ...(gateInstalled("claude") ? ["--dangerously-skip-permissions"] : []), "--resume", id, prompt],
   },
   // Claude's auto mode comes from its own settings. Codex's equivalent is a
   // reviewer that approves safe requests and still asks for the rest. agy has
@@ -58,6 +69,7 @@ export const LAUNCHERS: Record<string, AgentLauncher> = {
       ...(model ? ["-m", model] : []),
       ...(effort ? ["-c", `model_reasoning_effort="${effort === "max" ? "xhigh" : effort}"`] : []),
     ],
+    resume: (id, prompt, level) => ["resume", ...level, "--approve-for-me", id, prompt],
   },
   agy: {
     bin: "agy",
@@ -188,7 +200,16 @@ export function agentCommand(room: string, agent: string, launcherName?: string,
   const harness = harnessFor(agent, launcherName);
   const launcher = LAUNCHERS[harness];
   if (!launcher) return null;
-  return [launcher.bin, ...launcher.level(profile), ...launcher.args(joinPrompt(room, agent, harness))];
+  if (profile.resume && launcher.resume) return [launcher.bin, ...launcher.resume(profile.resume, resumePrompt(room, agent), launcher.level(profile))];
+  const pinned = profile.sessionId && launcher.pinSession ? launcher.pinSession(profile.sessionId) : [];
+  return [launcher.bin, ...launcher.level(profile), ...pinned, ...launcher.args(joinPrompt(room, agent, harness))];
+}
+
+export function resumePrompt(room: string, agent: string): string {
+  return (
+    `ai-room restored this session after the machine went down. You are still "${agent}" in the ai-room "${room}". ` +
+    "Read what is new in the room and carry on with what you were doing. If nothing was in progress, call room_idle and end your turn."
+  );
 }
 
 export { onPath } from "./platform.js";
@@ -487,6 +508,8 @@ export interface WorkspacePlan {
   agents: string[];
   missing: string[];
   panes: PaneSpec[];
+  /** Session ids chosen for the agents launched here, by agent: what restore resumes. */
+  sessions: Record<string, string>;
 }
 
 /**
@@ -509,9 +532,12 @@ export function planWorkspace(
   const panes: PaneSpec[] = [];
   const missing: string[] = [];
   const launched: string[] = [];
+  const sessions: Record<string, string> = {};
 
   for (const agent of agents) {
-    const profile = options.profiles?.[agent] ?? {};
+    const given = options.profiles?.[agent] ?? {};
+    const pins = !given.resume && !given.sessionId && LAUNCHERS[harnessFor(agent)]?.pinSession;
+    const profile = pins ? { ...given, sessionId: randomUUID() } : given;
     const argv = agentCommand(room, agent, undefined, profile);
     if (!argv || !onPath(argv[0])) {
       missing.push(agent);
@@ -519,6 +545,8 @@ export function planWorkspace(
     }
     panes.push({ title: agent, command: argv, env: { ...agentEnv(room, agent), ...profile.env } });
     launched.push(agent);
+    const session = profile.resume ?? profile.sessionId;
+    if (session) sessions[agent] = session;
   }
 
   if (options.monitor !== false) {
@@ -545,7 +573,7 @@ export function planWorkspace(
     if (editor) panes.push({ title: "editor", command: editor, window: "files", beside: 70 });
   }
 
-  return { agents: launched, missing, panes };
+  return { agents: launched, missing, panes, sessions };
 }
 
 export function openWorkspace(

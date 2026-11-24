@@ -20,6 +20,7 @@ import {
   roomList,
   roomMessageCount,
   roomSetCharter,
+  recordAgentSessions,
   roomWho,
 } from "./store.js";
 import { closeRoom, editorCommand, harnessFor, invite, launchProfile, logDir, openWorkspace, planWorkspace } from "./invite.js";
@@ -394,6 +395,7 @@ async function open(room: string, argv: string[]): Promise<void> {
           ? { columns: process.stdout.columns, rows: Math.max(10, process.stdout.rows - 1) }
           : undefined,
       });
+      recordAgentSessions(db, room, plan.sessions);
       if (plan.missing.length) {
         console.error(`not on PATH, skipped: ${plan.missing.join(", ")}`);
         process.exitCode = 1;
@@ -753,6 +755,46 @@ function showQuestion(text: string): void {
   spawnSync("less", ["-RXK", "-Psarrows scroll, q to answer"], { input: text, stdio: ["pipe", "inherit", "inherit"] });
 }
 
+async function restore(args: string[]): Promise<void> {
+  const { homeRelative, reopenTerminals, restoreRoom, roomsToRestore } = await import("./restore.js");
+  const db = openDb();
+  const plans = roomsToRestore(db, args.filter((word) => !word.startsWith("--")));
+  if (!plans.length) {
+    console.log("nothing to restore: every room with recent agents is running.");
+    return;
+  }
+  for (const plan of plans) {
+    const agents = Object.entries(plan.agents).map(([agent, session]) => `${agent} ${session ? "resumes" : "starts fresh"}`);
+    console.log(`  ${plan.room}  ${homeRelative(plan.cwd)}\n    ${agents.join(", ")}`);
+  }
+  if (!args.includes("--yes")) {
+    if (!canAttach()) {
+      console.log("\nnothing restored; run it in a terminal to confirm, or pass --yes.");
+      return;
+    }
+    const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
+    const answer = await rl.question(`\nrestore ${plans.length} room(s)? [Y/n] `);
+    rl.close();
+    if (/^n/i.test(answer.trim())) return;
+  }
+  const size = process.stdout.isTTY ? { columns: process.stdout.columns, rows: Math.max(10, process.stdout.rows - 1) } : undefined;
+  const restored: string[] = [];
+  for (const plan of plans) {
+    try {
+      console.log(`restored ${plan.room}: ${restoreRoom(db, plan, size).join(", ")}`);
+      restored.push(plan.room);
+    } catch (error) {
+      console.error(`${plan.room} failed: ${error instanceof Error ? error.message : error}`);
+      process.exitCode = 1;
+    }
+  }
+  if (args.includes("--no-tabs") || !restored.length) return;
+  const tabs = reopenTerminals(restored);
+  if (tabs.reused.length) console.log(`back in their tabs: ${tabs.reused.join(", ")}`);
+  if (tabs.opened.length) console.log(`in new windows: ${tabs.opened.join(", ")}`);
+  if (tabs.manual.length) console.log(`attach with:\n${tabs.manual.map((line) => `  ${line}`).join("\n")}`);
+}
+
 async function askQuestions(session: string): Promise<void> {
   const tmux = detectMultiplexer("tmux");
   const room = tmux && session ? mux(tmux, ["show-options", "-t", session, "-qv", ROOM_TAG]).out : "";
@@ -923,6 +965,9 @@ switch (cmd) {
     break;
   case "close":
     close(arg);
+    break;
+  case "restore":
+    await restore(process.argv.slice(3));
     break;
   case "storage":
     storage(process.argv.includes("--json"));
@@ -1103,7 +1148,7 @@ switch (cmd) {
     }
     console.error(
       "usage: ai-room <serve|setup|gate [install|uninstall|status]|usage [room] [--days N]|web [--tunnel|--stop|--rotate]|doctor [--json]|service <install|status|start|stop|restart|logs|uninstall>|status [--json]|tools [--json]|hooks [--json]|" +
-        "console <room>|open <room> [flags]|attach <room>|add <room> <agent> [--role r] [--yes]|remove <room> <agent>|close <room>|delete <room>... [--yes]|agents <room>|pane <room> <agent> [show|hide|toggle]|" +
+        "console <room>|open <room> [flags]|attach <room>|add <room> <agent> [--role r] [--yes]|remove <room> <agent>|close <room>|restore [room...] [--yes] [--no-tabs]|delete <room>... [--yes]|agents <room>|pane <room> <agent> [show|hide|toggle]|" +
         "rooms [query] [--names]|messages <room> [--limit N|--all]|search <text> [--room R] [--agent A] [--first] [--limit N] [--json]|who <room>|storage [--json]|compact|attachments prune [--older-than 30d]>"
     );
     process.exit(1);

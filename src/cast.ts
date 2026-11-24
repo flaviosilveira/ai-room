@@ -1,7 +1,7 @@
 import type Database from "better-sqlite3";
 import { LAUNCHERS, harnessFor, launchProfile, openWorkspace } from "./invite.js";
 import { detectMultiplexer, killWorkspace, mux, paneStates, sessionExists, sessionName, workspaceName } from "./session.js";
-import { roomCharter, roomExists, roomLeave, roomSend, roomSetCharter, roomWho } from "./store.js";
+import { recordAgentSessions, roomCharter, roomExists, roomLeave, roomSend, roomSetCharter, roomWho } from "./store.js";
 import { LEAD_ROLE, MAX_INSTANCES, isLead, pickLead, withLeadRole } from "./open.js";
 import type { RosterEntry } from "./types.js";
 
@@ -148,6 +148,7 @@ export function addAgent(
     cwd: roomCharter(db, room)?.cwd ?? undefined,
   });
   if (plan.missing.length) return { ok: false, detail: `${LAUNCHERS[harness].bin} is not on PATH` };
+  recordAgentSessions(db, room, plan.sessions);
   return { ok: true, agent, detail: `${agent} launched in a new pane` };
 }
 
