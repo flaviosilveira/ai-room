@@ -1,4 +1,4 @@
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
@@ -300,10 +300,20 @@ export function showQuestionRow(
 
 /** The questions modal, over whatever the human is looking at. */
 export function openAskPopup(driver: MultiplexerDriver, session: string, client?: string, self = selfCommand()): boolean {
-  const target = client || mux(driver, ["list-clients", "-t", session, "-F", "#{client_name}"]).out.split("\n")[0];
+  // With the room open in several tabs, the popup goes where the human last typed.
+  const target = client || mux(driver, ["list-clients", "-t", session, "-F", "#{client_activity} #{client_name}"]).out
+    .split("\n").filter(Boolean).sort((a, b) => Number(b.split(" ")[0]) - Number(a.split(" ")[0]))[0]?.split(" ").slice(1).join(" ");
   if (!target) return false;
   const quoted = `'${session.replace(/'/g, "'\\''")}'`;
-  return mux(driver, ["display-popup", "-c", target, "-d", "#{session_path}", "-w", "80%", "-h", "70%", "-T", " questions for you ", "-E", `${self} _ask ${quoted}`]).ok;
+  // display-popup returns only when the popup closes; waiting on it froze the
+  // console that opened it, which is the human's own input line.
+  const child = spawn(driver.bin(), [...driver.base(), "display-popup", "-c", target, "-d", "#{session_path}", "-w", "80%", "-h", "70%", "-T", " questions for you ", "-E", `${self} _ask ${quoted}`], {
+    detached: true,
+    stdio: "ignore",
+  });
+  child.on("error", () => undefined);
+  child.unref();
+  return true;
 }
 
 export function mux(
