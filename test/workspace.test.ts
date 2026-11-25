@@ -270,7 +270,7 @@ describe("the live line above tmux's bar", () => {
   it("puts the agents' live line on top and tmux's own bar under it", () => {
     const config = tmuxConfig("ai-room", null, "#[align=left]DEFAULT");
     expect(config).toContain("set -g status 2");
-    expect(config).toContain('set -g status-format[0] "#[fill=colour236,bg=colour236,fg=colour250] #{@airoom_live}"');
+    expect(config).toContain('set -g status-format[0] "#[fill=colour236,bg=colour236,fg=colour250] #{W:#{P:#{?#{==:#{@airoom_agent},monitor},#{pane_title},}}}"');
     expect(config).toContain("set -g status-format[1] '#[align=left]DEFAULT'");
     expect(config).not.toContain("@airoom_status");
   });

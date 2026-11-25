@@ -158,7 +158,7 @@ export function tmuxConfig(
     ...(statusFormat
       ? [
           "set -g status 2",
-          `set -g status-format[0] "#[fill=colour236,bg=colour236,fg=colour250] #{${LIVE_TAG}}"`,
+          `set -g status-format[0] "#[fill=colour236,bg=colour236,fg=colour250] ${LIVE_FORMAT}"`,
           `set -g status-format[1] '${statusFormat}'`,
         ]
       : ["set -g status on"]),
@@ -293,7 +293,7 @@ export function showQuestionRow(
     "set-option", "-t", session, ASK_TAG, question.replace(/#/g, "##"), ";",
     "set-option", "-t", session, "status", "3", ";",
     "set-option", "-t", session, "status-format[0]", `#[fill=colour94,bg=colour94,fg=colour231,bold] ? #{${ASK_TAG}} #[nobold]  #{prefix} a answers`, ";",
-    "set-option", "-t", session, "status-format[1]", `#[fill=colour236,bg=colour236,fg=colour250] #{${LIVE_TAG}}`, ";",
+    "set-option", "-t", session, "status-format[1]", `#[fill=colour236,bg=colour236,fg=colour250] ${LIVE_FORMAT}`, ";",
     "set-option", "-t", session, "status-format[2]", statusFormat,
   ]);
 }
@@ -403,8 +403,12 @@ export interface WorkspaceResult {
 export const PANE_TAG = "@airoom_agent";
 /** The room a workspace belongs to, for the status line; session names carry a digest. */
 export const ROOM_TAG = "@airoom_room";
-/** Session option holding the live line of what each agent's pane shows. */
-export const LIVE_TAG = "@airoom_live";
+/**
+ * The live line of what each agent's pane shows is the console pane's title.
+ * A set-option would repaint every client on the server; a title change only
+ * repaints the status of the room it belongs to.
+ */
+export const LIVE_FORMAT = `#{W:#{P:#{?#{==:#{${PANE_TAG}},monitor},#{pane_title},}}}`;
 /** Session option holding the room's knowledge base, for the status line. */
 export const KB_TAG = "@airoom_kb";
 /** Session option holding the question the human has not answered yet. */

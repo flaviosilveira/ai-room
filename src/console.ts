@@ -18,7 +18,6 @@ import {
   mux,
   paneStates,
   reloadTmuxConfig,
-  LIVE_TAG,
   STATUS_TAG,
   openAskPopup,
   showQuestionRow,
@@ -812,7 +811,7 @@ export async function runConsole(
         const line = renderLive(agents);
         if (line !== lastLine) {
           lastLine = line;
-          mux(driver!, ["set-option", "-t", workspace, LIVE_TAG, line]);
+          process.stdout.write(`\x1b]2;${line}\x07`);
         }
       } catch {
         /* the workspace may be closing */
