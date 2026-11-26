@@ -138,6 +138,12 @@ auto mode for everything else; agy, which has none, gets the allow list, reads,
 edits inside the workspace and a reviewer model, and the rest is filed for you.
 Out of a room the gate does nothing. Log: `~/.ai-room/logs/gate.log`.
 
+`allowIn` maps a folder to the prefixes that are that repository's own
+workflow, and lets them through there without asking, Claude's own prompt
+included: `{"~/dev/alchemy": ["git push --force-with-lease*", "git push * --force-with-lease*"], "~/dev/bd": ["git push"]}`.
+A plain `--force`, a lease push to `main`/`master`, or a lease push where the
+rule does not name `--force-with-lease` still waits for you.
+
 Two kinds of request. What is merely unusual (a command the reviewer
 questioned, an edit outside the workspace) goes to the room's lead, who answers
 it with `room_allow`. Production, secrets and what cannot be undone — the ask

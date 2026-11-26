@@ -30,7 +30,7 @@ import json, os, re, shlex, sys, time, urllib.request
 PORT = os.environ.get("AI_ROOM_PORT", "49375")
 BASE_URL = f"http://127.0.0.1:{PORT}"
 POLICY_PATH = os.path.expanduser(os.environ.get("AI_ROOM_POLICY", "~/.ai-room/policy.json"))
-LOG_PATH = os.path.expanduser("~/.ai-room/logs/gate.log")
+LOG_PATH = os.path.expanduser(os.environ.get("AI_ROOM_GATE_LOG", "~/.ai-room/logs/gate.log"))
 GRANTS_PATH = os.path.expanduser(os.environ.get("AI_ROOM_GATE_GRANTS", "~/.ai-room/gate-grants.json"))
 GRANT_SECONDS = 120
 HOME = os.path.expanduser("~")
@@ -73,12 +73,51 @@ REMOTE_DELETE = re.compile(r"^(sudo\s+)?rm\s+-\w*[rRf]")
 SYSTEM_PATHS = ["/etc", "/usr", "/System", "/Library", "/bin", "/sbin", "/opt",
                 *(os.path.join(HOME, name) for name in (".ssh", ".aws", ".zshrc", ".bashrc", ".profile", ".gitconfig"))]
 
+PLAIN_FORCE = re.compile(r"\s(--force|-f)(\s|$)")
+LEASE = re.compile(r"--force-with-lease")
+MAIN = re.compile(r"\b(main|master)\b")
+
+
 def load_policy():
     try:
         policy = json.load(open(POLICY_PATH))
     except (OSError, ValueError):
         policy = json.load(open(DEFAULT_POLICY_PATH))
-    return {key: [re_prefix(p) for p in policy.get(key, [])] for key in ("allow", "ask", "deny")}
+    compiled = {key: [re_prefix(p) for p in policy.get(key, [])] for key in ("allow", "ask", "deny")}
+    compiled["allowIn"] = [
+        (os.path.realpath(os.path.expanduser(root)), prefix, re_prefix(prefix))
+        for root, prefixes in (policy.get("allowIn") or {}).items()
+        for prefix in prefixes
+    ]
+    return compiled
+
+
+def allowed_here(command, cwd, policy):
+    """
+    The repository's own workflow, named in allowIn by folder: Alchemy catches
+    up by rebase and --force-with-lease, BD commits straight to main. A plain
+    --force, or a lease push to main, is never covered.
+    """
+    if not cwd:
+        return False
+    here = os.path.realpath(cwd)
+    rules = [(prefix, rule) for root, prefix, rule in policy["allowIn"] if inside(here, [root])]
+    if not rules:
+        return False
+    try:
+        segments = parts(HARMLESS.sub(" ", command))
+    except ValueError:
+        return False
+    if HIDDEN.search(command):
+        return False
+    risky = [s for s in segments if classify(s, policy) in ("ask", "deny") or critical(s, policy)]
+
+    def covered(segment):
+        if PLAIN_FORCE.search(segment) or (LEASE.search(segment) and MAIN.search(segment)):
+            return False
+        return any(rule.match(segment) and (not LEASE.search(segment) or LEASE.search(prefix)) for prefix, rule in rules)
+
+    return bool(risky) and all(covered(s) for s in risky)
 
 
 def re_prefix(prefix):
@@ -256,6 +295,10 @@ def decide(harness, payload, room, agent):
         return "deny", "on the deny list"
     if not room:
         return ("ask", "no room to ask in") if harness == "agy" else (None, "")
+    if command is not None and allowed_here(command, cwd, policy):
+        if harness == "claude":
+            remember_grant(room, agent, subject)
+        return "allow", "this repository's own workflow (allowIn)"
 
     # A harness launched with its prompts skipped (agy, and Claude in a room)
     # has this gate as its only check, so it decides everything; otherwise the

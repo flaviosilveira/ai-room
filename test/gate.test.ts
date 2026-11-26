@@ -52,6 +52,7 @@ describe.skipIf(!hasPython)("ai-room gate", { timeout: 30_000 }, () => {
       AI_ROOM_ROOM: "r",
       AI_ROOM_SKIP_PROMPTS: "1",
       AI_ROOM_GATE_GRANTS: path.join(dir, "grants.json"),
+      AI_ROOM_GATE_LOG: path.join(dir, "gate.log"),
     };
   }, 20_000);
 
@@ -110,6 +111,43 @@ describe.skipIf(!hasPython)("ai-room gate", { timeout: 30_000 }, () => {
     expect(prompt("claude", "git push origin other")).toBe("none");
     expect(prompt("claude", "git push origin feature")).toBe("allow");
     expect(prompt("claude", "git push origin feature")).toBe("none");
+  });
+
+  it("lets a repository's own push workflow through where allowIn names its folder", () => {
+    const alchemy = path.join(dir, "alchemy");
+    const bd = path.join(dir, "bd");
+    const elsewhere = path.join(dir, "eprep");
+    for (const folder of [alchemy, bd, elsewhere]) fs.mkdirSync(folder, { recursive: true });
+    const policy = path.join(dir, "policy-allow-in.json");
+    fs.writeFileSync(policy, JSON.stringify({
+      allow: ["git status"],
+      ask: ["git push --force-with-lease*", "git push * --force-with-lease*", "psql"],
+      deny: [],
+      allowIn: {
+        [alchemy]: ["git push --force-with-lease*", "git push * --force-with-lease*"],
+        [bd]: ["git push"],
+      },
+    }));
+    const push = (cwd: string, command: string) =>
+      run("claude", "claude", { tool_name: "Bash", tool_input: { command }, cwd }, { AI_ROOM_POLICY: policy })?.hookSpecificOutput?.permissionDecision;
+    const prompt = (command: string) =>
+      run("claude", "claude", { hook_event_name: "PermissionRequest", tool_name: "Bash", tool_input: { command } }, { AI_ROOM_POLICY: policy })?.hookSpecificOutput?.decision?.behavior ?? "none";
+
+    expect(push(alchemy, "git push --force-with-lease")).toBe("allow");
+    expect(prompt("git push --force-with-lease")).toBe("allow");
+    expect(push(path.join(alchemy, "wt"), "git push --force-with-lease=refs/heads/feat/x:abc origin feat/x")).toBe("allow");
+    expect(push(alchemy, "git status && git push origin feat/x --force-with-lease")).toBe("allow");
+    expect(push(alchemy, "git push --force-with-lease origin main")).toBe("deny");
+    expect(push(alchemy, "git push -f")).toBe("deny");
+    expect(push(alchemy, "git push --force-with-lease && psql")).toBe("deny");
+    expect(push(alchemy, "git push --force-with-lease $(echo x)")).toBe("deny");
+
+    expect(push(bd, "git push origin main")).toBe("allow");
+    expect(push(bd, "git push --force origin main")).toBe("deny");
+    expect(push(bd, "git push --force-with-lease origin feat/x")).toBe("deny");
+
+    expect(push(elsewhere, "git push --force-with-lease")).toBe("deny");
+    expect(push(elsewhere, "git push origin main")).toBe("deny");
   });
 
   it("never answers allow to Codex, which rejects it", () => {
