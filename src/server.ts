@@ -30,6 +30,7 @@ import { decideApproval } from "./approvals.js";
 import { proposeKnowledge, readKnowledge, writeRoomSummary } from "./knowledge.js";
 import { EFFORTS } from "./types.js";
 import { WAKE_KINDS, WakeService, parseWakeSpec } from "./wake.js";
+import { listPrWatches, parsePr, unwatchPr, watchPr } from "./prwatch.js";
 import {
   DEFAULT_WAIT_MS,
   HEARTBEAT_MS,
@@ -97,6 +98,27 @@ export function createAiRoomServer(
       // back, and only when they actually have something unread.
       wakeService.wakeRoom(db, room);
       return { content: [{ type: "text", text: JSON.stringify(result) }] };
+    }
+  );
+
+  server.registerTool(
+    "room_watch_pr",
+    {
+      description:
+        "Follow a pull request you opened or were asked to babysit. The server checks it every few minutes and, when it gets a new comment or review, an approval, a conflict with its base, failing or newly green CI, or is merged or closed, sends you a room message from 'github' that wakes you. So you can go idle instead of polling. Merged or closed ends the watch; stop: true ends it earlier.",
+      inputSchema: {
+        room: z.string(),
+        agent: z.string(),
+        pr: z.union([z.string(), z.number()]).describe("The PR's URL, or its number together with repo."),
+        repo: z.string().optional().describe("owner/name, when pr is a number."),
+        stop: z.boolean().optional(),
+      },
+    },
+    async ({ room, agent, pr, repo, stop }) => {
+      const target = parsePr(pr, repo);
+      if (stop) unwatchPr(db, { room, ...target });
+      else watchPr(db, { room, agent, ...target });
+      return { content: [{ type: "text", text: JSON.stringify({ ok: true, watching: listPrWatches(db, room) }) }] };
     }
   );
 

@@ -153,6 +153,14 @@ whether it would approve, and the team keeps working meanwhile. `/allow 3 5 7`
 answers several at once. The gate works the kind out itself on every retry, so
 a lead's approval never counts for a request that is yours.
 
+### Pull requests wake their agent
+
+An agent that opens or babysits a PR calls `room_watch_pr` with its URL and
+goes idle. Every 3 minutes (`AI_ROOM_PR_POLL_MS`) the server reads each watched
+PR with `gh` and, on a new comment or review, an approval, a conflict with the
+base, CI failing or turning green, or a merge or close, posts a message from
+`github` to that agent alone, which wakes it. Merged or closed ends the watch.
+
 ### Several instances of one agent
 
 Number them: the name picks the CLI, so `claude-2` runs Claude Code as a separate

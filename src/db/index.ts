@@ -159,6 +159,17 @@ function migrate(db: Database.Database): void {
       updated_at INTEGER NOT NULL,
       PRIMARY KEY (room, agent)
     );
+
+    -- Pull requests the server polls for an agent; snapshot is the last state seen.
+    CREATE TABLE IF NOT EXISTS pr_watches (
+      room TEXT NOT NULL,
+      agent TEXT NOT NULL,
+      repo TEXT NOT NULL,
+      number INTEGER NOT NULL,
+      snapshot TEXT,
+      created_at INTEGER NOT NULL,
+      PRIMARY KEY (room, repo, number)
+    );
   `);
 
   ensureColumn(db, "participants", "status", "TEXT NOT NULL DEFAULT 'working'");
