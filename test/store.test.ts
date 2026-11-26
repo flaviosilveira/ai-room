@@ -144,6 +144,16 @@ describe("ai-room store", () => {
     expect(roomHistory(db, { room: "r", agent: "codex" }).map((m) => m.content)).toEqual(["two"]);
   });
 
+  it("a sender that never joined posts without becoming an active member", () => {
+    roomJoin(db, { room: "r", agent: "claude" });
+    roomSend(db, { room: "r", agent: "notice", message: "rules changed" });
+
+    const who = roomWho(db, { room: "r" });
+    expect(who.find((p) => p.agent === "notice")!.active).toBe(false);
+    expect(who.find((p) => p.agent === "claude")!.active).toBe(true);
+    expect(roomListen(db, { room: "r", agent: "claude" }).map((m) => m.content)).toEqual(["rules changed"]);
+  });
+
   it("room_who lists participants and room_leave marks inactive without deleting history", () => {
     roomJoin(db, { room: "r", agent: "claude" });
     roomJoin(db, { room: "r", agent: "codex" });

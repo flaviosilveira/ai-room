@@ -48,7 +48,12 @@ function ensureParticipant(
   agent: string,
   role: string | null,
   explicitJoin = false,
-  harness: string | null = null
+  harness: string | null = null,
+  /**
+   * A sender that never joined is recorded as already gone: one notice must
+   * not leave it a member that the stop hook then holds in the room.
+   */
+  newcomerActive = true
 ): ParticipantInfo {
   const now = Date.now();
   const existing = db
@@ -88,8 +93,8 @@ function ensureParticipant(
     db.prepare(
       `INSERT INTO participants
          (room, agent, harness, role, joined_at, last_seen_at, active, status, status_updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, 1, 'working', ?)`
-    ).run(room, agent, harness, role, now, now, now);
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    ).run(room, agent, harness, role, now, now, newcomerActive ? 1 : 0, newcomerActive ? "working" : "done", now);
 
     // New participants start listening from "now" — they don't get flooded
     // with pre-existing history through room_listen (use room_history for that).
@@ -272,7 +277,7 @@ export function roomSend(
     throw new Error(`at most ${MAX_ATTACHMENTS_PER_MESSAGE} attachments per message`);
   }
   ensureRoom(db, params.room, false, "Call room_join first; room_send never creates a room, so a typo cannot silently fork the conversation.");
-  ensureParticipant(db, params.room, params.agent, null);
+  ensureParticipant(db, params.room, params.agent, null, false, null, false);
 
   const now = Date.now();
   // One message and its attachments land together or not at all: a reader
