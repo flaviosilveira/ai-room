@@ -50,17 +50,20 @@ function ensureParticipant(
   explicitJoin = false,
   harness: string | null = null,
   /**
-   * A sender that never joined is recorded as already gone: one notice must
-   * not leave it a member that the stop hook then holds in the room.
+   * False for a plain send: a sender that never joined, or already left, stays
+   * out, so one notice cannot leave it a member the stop hook holds in the room.
    */
-  newcomerActive = true
+  activates = true
 ): ParticipantInfo {
   const now = Date.now();
   const existing = db
-    .prepare(`SELECT 1 FROM participants WHERE room = ? AND agent = ?`)
-    .get(room, agent);
+    .prepare(`SELECT active FROM participants WHERE room = ? AND agent = ?`)
+    .get(room, agent) as { active: number } | undefined;
+  const newcomerActive = activates;
 
-  if (existing) {
+  if (existing && !existing.active && !activates) {
+    db.prepare(`UPDATE participants SET last_seen_at = ? WHERE room = ? AND agent = ?`).run(now, room, agent);
+  } else if (existing) {
     // Any call from the agent means its turn is running, so it is no longer
     // idle: leaving the row idle would let the monitor show a sleeping agent
     // that is working, and let the room "resume" a session already awake. The

@@ -152,6 +152,18 @@ describe("ai-room store", () => {
     expect(who.find((p) => p.agent === "notice")!.active).toBe(false);
     expect(who.find((p) => p.agent === "claude")!.active).toBe(true);
     expect(roomListen(db, { room: "r", agent: "claude" }).map((m) => m.content)).toEqual(["rules changed"]);
+
+    roomSend(db, { room: "r", agent: "notice", message: "again" });
+    expect(roomWho(db, { room: "r" }).find((p) => p.agent === "notice")!.active).toBe(false);
+  });
+
+  it("a member that left stays out when it only sends", () => {
+    roomJoin(db, { room: "r", agent: "claude" });
+    roomLeave(db, { room: "r", agent: "claude" });
+    roomSend(db, { room: "r", agent: "claude", message: "one more thing" });
+    expect(roomWho(db, { room: "r" }).find((p) => p.agent === "claude")!.active).toBe(false);
+    roomJoin(db, { room: "r", agent: "claude" });
+    expect(roomWho(db, { room: "r" }).find((p) => p.agent === "claude")!.active).toBe(true);
   });
 
   it("room_who lists participants and room_leave marks inactive without deleting history", () => {
