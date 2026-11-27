@@ -25,7 +25,7 @@ shell wrapper does not even start Python), agy gets its own prompt back.
 Same user, same machine: this guards against mistakes and a misled agent, not
 against a process that sets out to defeat it.
 """
-import json, os, re, shlex, sys, time, urllib.request
+import json, os, re, shlex, subprocess, sys, time, urllib.request
 
 PORT = os.environ.get("AI_ROOM_PORT", "49375")
 BASE_URL = f"http://127.0.0.1:{PORT}"
@@ -65,6 +65,8 @@ SCRATCH = [os.path.join(HOME, ".gemini", "antigravity-cli", "brain"), "/tmp", "/
 # back. Reads stay free, here and on other machines.
 CRITICAL = [
     (re.compile(r"^(rtk\s+)?git\s+push\b.*(\s--force\b|\s-f\b|\b(main|master)\b)"), "a force push or a push to main/master"),
+    (re.compile(r"^(rtk\s+)?git\s+push\b.*\s(\+\S|:\S|--delete\b|-d\b|--mirror\b|--prune\b)"),
+     "a push that forces a ref with + or deletes remote branches"),
     (re.compile(r"^(rtk\s+)?az\s+.*\b(create|delete|update|set|start|stop|restart|deploy|scale|purge|import|assign|remove|add|reset|swap)\b"),
      "it changes something in Azure"),
 ]
@@ -76,6 +78,33 @@ SYSTEM_PATHS = ["/etc", "/usr", "/System", "/Library", "/bin", "/sbin", "/opt",
 PLAIN_FORCE = re.compile(r"\s(--force|-f)(\s|$)")
 LEASE = re.compile(r"--force-with-lease")
 MAIN = re.compile(r"\b(main|master)\b")
+DESTRUCTIVE_PUSH = re.compile(r"\s(\+\S|:\S|--delete\b|-d\b|--mirror\b|--prune\b)")
+CHANGES_DIR = re.compile(r"^(cd|pushd|popd)(\s|$)")
+PUSH_OPTIONS_WITH_VALUE = {"-o", "--push-option", "--repo", "--receive-pack", "--exec"}
+
+
+def pushes_current_branch(segment):
+    """A push naming no branch, or HEAD, sends whatever is checked out."""
+    tokens = segment.split()
+    args = tokens[tokens.index("push") + 1:] if "push" in tokens else []
+    positional, skip = [], False
+    for token in args:
+        if skip:
+            skip = False
+        elif token in PUSH_OPTIONS_WITH_VALUE:
+            skip = True
+        elif not token.startswith("-"):
+            positional.append(token)
+    return len(positional) < 2 or "HEAD" in positional[1:]
+
+
+def current_branch(cwd):
+    try:
+        result = subprocess.run(["git", "-C", cwd, "symbolic-ref", "--short", "HEAD"],
+                                capture_output=True, text=True, timeout=3)
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    return result.stdout.strip() if result.returncode == 0 else ""
 
 
 def load_policy():
@@ -110,11 +139,21 @@ def allowed_here(command, cwd, policy):
         return False
     if HIDDEN.search(command):
         return False
+    # allowIn trusts the folder the agent stands in; a cd in the same command leaves it.
+    if any(CHANGES_DIR.search(s) for s in segments):
+        return False
     risky = [s for s in segments if classify(s, policy) in ("ask", "deny") or critical(s, policy)]
 
     def covered(segment):
-        if PLAIN_FORCE.search(segment) or (LEASE.search(segment) and MAIN.search(segment)):
+        if PLAIN_FORCE.search(segment) or DESTRUCTIVE_PUSH.search(segment):
             return False
+        if LEASE.search(segment):
+            if MAIN.search(segment):
+                return False
+            if pushes_current_branch(segment):
+                branch = current_branch(here)
+                if not branch or MAIN.fullmatch(branch):
+                    return False
         return any(rule.match(segment) and (not LEASE.search(segment) or LEASE.search(prefix)) for prefix, rule in rules)
 
     return bool(risky) and all(covered(s) for s in risky)
