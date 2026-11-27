@@ -77,6 +77,8 @@ SYSTEM_PATHS = ["/etc", "/usr", "/System", "/Library", "/bin", "/sbin", "/opt",
 
 PLAIN_FORCE = re.compile(r"\s(--force|-f)(\s|$)")
 LEASE = re.compile(r"--force-with-lease")
+# Merging past branch protection or the queue is never a repository's own workflow.
+ADMIN_MERGE = re.compile(r"\bgh\s+pr\s+merge\b.*\s--admin\b")
 MAIN = re.compile(r"\b(main|master)\b")
 DESTRUCTIVE_PUSH = re.compile(r"\s(\+\S|:\S|--delete\b|-d\b|--mirror\b|--prune\b)")
 CHANGES_DIR = re.compile(r"^(cd|pushd|popd)(\s|$)")
@@ -146,7 +148,7 @@ def allowed_here(command, cwd, policy):
     risky = [s for s in segments if classify(s, policy) in ("ask", "deny") or critical(s, policy)]
 
     def covered(segment):
-        if PLAIN_FORCE.search(segment) or DESTRUCTIVE_PUSH.search(segment):
+        if PLAIN_FORCE.search(segment) or DESTRUCTIVE_PUSH.search(segment) or ADMIN_MERGE.search(segment):
             return False
         if LEASE.search(segment):
             if MAIN.search(segment):

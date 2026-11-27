@@ -124,10 +124,10 @@ describe.skipIf(!hasPython)("ai-room gate", { timeout: 30_000 }, () => {
     const policy = path.join(dir, "policy-allow-in.json");
     fs.writeFileSync(policy, JSON.stringify({
       allow: ["git status"],
-      ask: ["git push --force-with-lease*", "git push * --force-with-lease*", "psql"],
+      ask: ["git push --force-with-lease*", "git push * --force-with-lease*", "psql", "gh pr merge"],
       deny: [],
       allowIn: {
-        [alchemy]: ["git push --force-with-lease*", "git push * --force-with-lease*"],
+        [alchemy]: ["git push --force-with-lease*", "git push * --force-with-lease*", "gh pr merge"],
         [onMain]: ["git push --force-with-lease*", "git push * --force-with-lease*"],
         [bd]: ["git push"],
       },
@@ -155,6 +155,10 @@ describe.skipIf(!hasPython)("ai-room gate", { timeout: 30_000 }, () => {
     expect(push(onMain, "git push --force-with-lease")).toBe("deny");
     expect(push(onMain, "git push --force-with-lease origin HEAD")).toBe("deny");
     expect(push(onMain, "git push --force-with-lease origin feat/x")).toBe("allow");
+
+    expect(push(alchemy, "gh pr merge 3492")).toBe("allow");
+    expect(push(alchemy, "gh pr merge 3492 --squash --admin")).toBe("deny");
+    expect(push(elsewhere, "gh pr merge 3492")).toBe("deny");
 
     expect(push(bd, "git push origin main")).toBe("allow");
     expect(push(bd, "git push --force origin main")).toBe("deny");
