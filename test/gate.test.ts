@@ -146,6 +146,8 @@ describe.skipIf(!hasPython)("ai-room gate", { timeout: 30_000 }, () => {
     expect(push(alchemy, "git push -f")).toBe("deny");
     expect(push(alchemy, "git push --force-with-lease && psql")).toBe("deny");
     expect(push(alchemy, "git push --force-with-lease $(echo x)")).toBe("deny");
+    expect(push(alchemy, "git push --force-with-lease=refs/heads/feat/x:abc origin wip/x:refs/heads/feat/x 2>&1 | grep -v token | tail -15")).toBe("allow");
+    expect(push(alchemy, "git push --force-with-lease origin feat/x > out.txt")).toBe("deny");
     expect(push(alchemy, `cd ${elsewhere} && git push --force-with-lease origin feat/x`)).toBe("deny");
     expect(push(alchemy, "git push --force-with-lease origin +feat/x")).toBe("deny");
     expect(push(alchemy, "git push --force-with-lease origin --delete feat/x")).toBe("deny");

@@ -137,7 +137,7 @@ def allowed_here(command, cwd, policy):
         segments = parts(HARMLESS.sub(" ", command))
     except ValueError:
         return False
-    if HIDDEN.search(command):
+    if HIDDEN.search(HARMLESS.sub(" ", command)):
         return False
     # allowIn trusts the folder the agent stands in; a cd in the same command leaves it.
     if any(CHANGES_DIR.search(s) for s in segments):
