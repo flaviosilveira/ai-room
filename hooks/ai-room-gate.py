@@ -272,10 +272,16 @@ def remember_grant(room, agent, subject):
     save_grants(load_grants() + [{"room": room, "agent": agent, "subject": subject, "at": time.time()}])
 
 
+def same_call(a, b):
+    """The rtk hook may prefix the command between the gate's check and Claude's prompt."""
+    strip = lambda text: re.sub(r"^rtk\s+", "", text or "")
+    return strip(a) == strip(b)
+
+
 def take_grant(room, agent, subject):
     grants = load_grants()
     for grant in grants:
-        if (grant.get("room"), grant.get("agent"), grant.get("subject")) == (room, agent, subject):
+        if (grant.get("room"), grant.get("agent")) == (room, agent) and same_call(grant.get("subject"), subject):
             grants.remove(grant)
             save_grants(grants)
             return True

@@ -138,7 +138,8 @@ describe.skipIf(!hasPython)("ai-room gate", { timeout: 30_000 }, () => {
       run("claude", "claude", { hook_event_name: "PermissionRequest", tool_name: "Bash", tool_input: { command } }, { AI_ROOM_POLICY: policy })?.hookSpecificOutput?.decision?.behavior ?? "none";
 
     expect(push(alchemy, "git push --force-with-lease")).toBe("allow");
-    expect(prompt("git push --force-with-lease")).toBe("allow");
+    expect(prompt("rtk git push --force-with-lease")).toBe("allow");
+    expect(prompt("rtk git push --force-with-lease")).toBe("none");
     expect(push(path.join(alchemy, "wt"), "git push --force-with-lease=refs/heads/feat/x:abc origin feat/x")).toBe("allow");
     expect(push(alchemy, "git status && git push origin feat/x --force-with-lease")).toBe("allow");
     expect(push(alchemy, "git push --force-with-lease origin main")).toBe("deny");
