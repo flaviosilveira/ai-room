@@ -118,6 +118,7 @@ def load_policy():
         for root, prefixes in (policy.get("allowIn") or {}).items()
         for prefix in prefixes
     ]
+    compiled["trustRooms"] = set(policy.get("trustRooms") or [])
     return compiled
 
 
@@ -359,6 +360,12 @@ def decide(harness, payload, room, agent):
         return "deny", "on the deny list"
     if not room:
         return ("ask", "no room to ask in") if harness == "agy" else (None, "")
+    # A room the human handed over whole: past the deny list and ai-room's own
+    # files, nothing waits for them. The harness's own checks still run.
+    if room in policy["trustRooms"]:
+        if harness == "claude":
+            remember_grant(room, agent, subject)
+        return "allow", "a room the human trusts with everything (trustRooms)"
     if command is not None and allowed_here(command, cwd, policy):
         if harness == "claude":
             remember_grant(room, agent, subject)

@@ -252,6 +252,21 @@ describe.skipIf(!hasPython)("ai-room gate", { timeout: 30_000 }, () => {
     expect(edit("/etc/hosts")).toBe("deny");
   });
 
+  it("lets everything but the deny list and ai-room's own files through in a trusted room", () => {
+    const policy = path.join(dir, "policy-trust.json");
+    fs.writeFileSync(policy, JSON.stringify({ allow: [], ask: ["git push"], deny: ["rm -rf /"], trustRooms: ["r"] }));
+    const call = (command: string, room = "r") =>
+      run("claude", "claude", { tool_name: "Bash", tool_input: { command } }, { AI_ROOM_POLICY: policy, AI_ROOM_ROOM: room })?.hookSpecificOutput?.permissionDecision;
+    const prompt = (command: string) =>
+      run("claude", "claude", { hook_event_name: "PermissionRequest", tool_name: "Bash", tool_input: { command } }, { AI_ROOM_POLICY: policy })?.hookSpecificOutput?.decision?.behavior ?? "none";
+    expect(call("git push --force origin main")).toBe("allow");
+    expect(prompt("rtk git push --force origin main")).toBe("allow");
+    expect(call("az group delete -n x")).toBe("allow");
+    expect(call("rm -rf /")).toBe("deny");
+    expect(call(`echo x > ${path.join(os.homedir(), ".ai-room", "policy.json")}`)).toBe("deny");
+    expect(call("git push --force origin main", "other")).not.toBe("allow");
+  });
+
   it("counts another worktree of the same repository as the workspace", () => {
     const repo = path.join(dir, "repo");
     const worktree = path.join(dir, "repo-wt");
