@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it } from "vitest";
 import type Database from "better-sqlite3";
 import { openDb } from "../src/db/index.js";
 import { roomJoin, roomListen, roomWho } from "../src/store.js";
-import { listPrWatches, parsePr, pollPrWatches, watchPr, type PrSnapshot } from "../src/prwatch.js";
+import { autoWatchPrs, listPrWatches, parsePr, pollPrWatches, snapshotFromGraphql, watchPr, type PrSnapshot } from "../src/prwatch.js";
 
 const base: PrSnapshot = { state: "OPEN", reviewDecision: "REVIEW_REQUIRED", mergeable: "MERGEABLE", reviews: 0, comments: 0, failing: [], pending: 1 };
 
@@ -50,6 +50,121 @@ describe("pull request watches", () => {
     await poll();
     expect(inbox("claude")[0]).toContain("o/r#1 is MERGED; no longer watching it.");
     expect(listPrWatches(db, "r")).toEqual([]);
+  });
+
+  it("says what still blocks the merge and how to clear it", async () => {
+    watchPr(db, { room: "r", agent: "claude", repo: "o/r", number: 1 });
+    await poll();
+    current = {
+      ...base,
+      pending: 0,
+      mergeState: "BEHIND",
+      failing: ["Preflight"],
+      failingChecks: [{ name: "Preflight", url: "https://ci/1" }],
+      openThreads: ["a.ts [bot]: Bloqueante deadlock"],
+    };
+    await poll();
+    const [message] = inbox("claude");
+    expect(message).toContain("behind its base");
+    expect(message).toContain("rebase onto it and push with --force-with-lease");
+    expect(message).toContain("Preflight (https://ci/1)");
+    expect(message).toContain("- a.ts [bot]: Bloqueante deadlock");
+  });
+
+  it("nudges a PR stuck on one head, then calls the human, then waits for a push", async () => {
+    let clock = 0;
+    const tick = (minutes: number) => {
+      clock += minutes * 60000;
+      return pollPrWatches(db, async () => current, (room) => woken.push(room), { now: () => clock });
+    };
+    current = { ...base, head: "aaa", pending: 0, mergeable: "CONFLICTING" };
+    watchPr(db, { room: "r", agent: "claude", repo: "o/r", number: 1 });
+    await tick(0);
+    await tick(10);
+    expect(inbox("claude")).toEqual([]);
+    await tick(50);
+    expect(inbox("claude")[0]).toContain("has not moved for 60 min on aaa");
+    await tick(10);
+    expect(inbox("claude")).toEqual([]);
+    await tick(50);
+    await tick(50);
+    const [second, escalation] = roomListen(db, { room: "r", agent: "claude" });
+    expect(second.content).toContain("Act on it now");
+    expect(escalation.content).toContain("human, it needs you");
+    expect(escalation.to).toEqual(["claude", "human"]);
+    await tick(100);
+    expect(inbox("claude")).toEqual([]);
+
+    current = { ...current, head: "bbb" };
+    await tick(1);
+    await tick(50);
+    expect(inbox("claude")[0]).toContain("on bbb");
+  });
+
+  it("tells the agent once a PR is ready for the merge queue, and stays quiet while queued", async () => {
+    watchPr(db, { room: "r", agent: "claude", repo: "o/r", number: 7 });
+    await poll();
+    current = { ...base, pending: 0, reviewDecision: "APPROVED", mergeState: "CLEAN" };
+    await poll();
+    expect(inbox("claude")[0]).toContain("gh pr merge 7 --repo o/r");
+    current = { ...current, queued: true };
+    await poll();
+    expect(inbox("claude")).toEqual([]);
+  });
+
+  it("follows a PR link an agent posts, unless it is closed or someone else's", async () => {
+    autoWatchPrs(db, { room: "r", agent: "codex", message: "PR: https://github.com/o/r/pull/5 and https://github.com/o/r/pull/6 and https://github.com/o/r/pull/8" });
+    autoWatchPrs(db, { room: "r", agent: "github", message: "https://github.com/o/r/pull/9" });
+    expect(listPrWatches(db, "r").map((w) => [w.agent, w.number])).toEqual([["codex", 5], ["codex", 6], ["codex", 8]]);
+    const byNumber: Record<number, PrSnapshot> = {
+      5: { ...base, author: "me" },
+      6: { ...base, author: "someone" },
+      8: { ...base, author: "me", state: "MERGED" },
+    };
+    await pollPrWatches(db, async (_repo, n) => byNumber[n], () => {}, { viewer: "me" });
+    expect(listPrWatches(db, "r").map((w) => w.number)).toEqual([5]);
+    expect(inbox("codex")).toEqual([]);
+
+    watchPr(db, { room: "r", agent: "claude", repo: "o/r", number: 5 });
+    autoWatchPrs(db, { room: "r", agent: "codex", message: "https://github.com/o/r/pull/5" });
+    expect(listPrWatches(db, "r")[0].agent).toBe("claude");
+  });
+
+  it("builds a snapshot from GitHub's GraphQL answer", () => {
+    const snapshot = snapshotFromGraphql({
+      state: "OPEN",
+      reviewDecision: null,
+      mergeable: "MERGEABLE",
+      mergeStateStatus: "BEHIND",
+      headRefOid: "abc",
+      isInMergeQueue: false,
+      author: { login: "me" },
+      reviews: { totalCount: 2 },
+      comments: { totalCount: 3 },
+      reviewThreads: {
+        nodes: [
+          { isResolved: true, path: "x.ts", comments: { nodes: [{ author: { login: "a" }, body: "done" }] } },
+          { isResolved: false, path: "y.ts", comments: { nodes: [{ author: { login: "bot" }, body: "<!-- k -->\n**Bloqueante** · lock order" }] } },
+        ],
+      },
+      commits: {
+        nodes: [{ commit: { statusCheckRollup: { contexts: { nodes: [
+          { __typename: "CheckRun", name: "Lint", status: "COMPLETED", conclusion: "FAILURE", detailsUrl: "https://ci/l" },
+          { __typename: "CheckRun", name: "Build", status: "IN_PROGRESS", conclusion: null },
+          { __typename: "StatusContext", context: "deploy", state: "SUCCESS", targetUrl: null },
+        ] } } } }],
+      },
+    });
+    expect(snapshot).toMatchObject({
+      mergeState: "BEHIND",
+      head: "abc",
+      reviews: 2,
+      comments: 3,
+      failing: ["Lint"],
+      failingChecks: [{ name: "Lint", url: "https://ci/l" }],
+      pending: 1,
+      openThreads: ["y.ts [bot]: Bloqueante · lock order"],
+    });
   });
 
   it("keeps watching through a failed fetch", async () => {

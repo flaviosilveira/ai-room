@@ -4,21 +4,38 @@ import { roomSend } from "./store.js";
 
 /**
  * An idle agent sleeps until its room gets a message, so nothing on GitHub
- * reaches it by itself. The server polls the pull requests agents asked it to
- * follow and, when one changes, wakes only that agent with what changed.
+ * reaches it by itself. The server polls the pull requests agents follow and
+ * wakes only the watching agent: when one changes, and again when one sits
+ * blocked on the same head for too long, which is how PRs used to stall.
  */
 
 export const PR_POLL_MS = Number(process.env.AI_ROOM_PR_POLL_MS) || 3 * 60 * 1000;
+export const PR_STALL_MS = Number(process.env.AI_ROOM_PR_STALL_MS) || 45 * 60 * 1000;
+/** Nudges on one head before the human is called in; after that, silence until a push. */
+export const PR_NUDGES_BEFORE_HUMAN = 2;
 export const GITHUB_AGENT = "github";
+
+export interface FailingCheck {
+  name: string;
+  url: string;
+}
 
 export interface PrSnapshot {
   state: string;
   reviewDecision: string;
   mergeable: string;
+  /** CLEAN, BEHIND, DIRTY, BLOCKED, UNSTABLE, UNKNOWN... "" when unknown to the fetcher. */
+  mergeState?: string;
+  head?: string;
+  queued?: boolean;
+  author?: string;
   reviews: number;
   comments: number;
   failing: string[];
+  failingChecks?: FailingCheck[];
   pending: number;
+  /** Excerpts of the unresolved review threads. */
+  openThreads?: string[];
 }
 
 interface WatchRow {
@@ -27,6 +44,10 @@ interface WatchRow {
   repo: string;
   number: number;
   snapshot: string | null;
+  auto: number;
+  head_since: number | null;
+  nudged_at: number | null;
+  nudges: number;
 }
 
 export type FetchPr = (repo: string, number: number) => Promise<PrSnapshot>;
@@ -41,14 +62,34 @@ export function parsePr(pr: string | number, repo?: string): { repo: string; num
   return { repo, number };
 }
 
-export function watchPr(db: Database.Database, params: { room: string; agent: string; repo: string; number: number }): void {
-  if (!db.prepare(`SELECT 1 FROM rooms WHERE name = ?`).get(params.room)) {
-    throw new Error(`Room "${params.room}" does not exist.`);
+function ensureRoomExists(db: Database.Database, room: string): void {
+  if (!db.prepare(`SELECT 1 FROM rooms WHERE name = ?`).get(room)) {
+    throw new Error(`Room "${room}" does not exist.`);
   }
+}
+
+export function watchPr(db: Database.Database, params: { room: string; agent: string; repo: string; number: number }): void {
+  ensureRoomExists(db, params.room);
   db.prepare(
     `INSERT INTO pr_watches (room, agent, repo, number, snapshot, created_at) VALUES (?, ?, ?, ?, NULL, ?)
-     ON CONFLICT (room, repo, number) DO UPDATE SET agent = excluded.agent`
+     ON CONFLICT (room, repo, number) DO UPDATE SET agent = excluded.agent, auto = 0`
   ).run(params.room, params.agent, params.repo, params.number, Date.now());
+}
+
+/**
+ * Agents forget to call room_watch_pr, or run a client that never listed it.
+ * Any PR link an agent posts is followed for it, unless someone already does.
+ * The first poll drops it when it turns out to be closed or someone else's.
+ */
+export function autoWatchPrs(db: Database.Database, params: { room: string; agent: string; message: string }): void {
+  if (params.agent === GITHUB_AGENT) return;
+  const links = params.message.matchAll(/github\.com\/([\w.-]+\/[\w.-]+)\/pull\/(\d+)/g);
+  for (const [, repo, number] of links) {
+    db.prepare(
+      `INSERT INTO pr_watches (room, agent, repo, number, snapshot, created_at, auto) VALUES (?, ?, ?, ?, NULL, ?, 1)
+       ON CONFLICT (room, repo, number) DO NOTHING`
+    ).run(params.room, params.agent, repo, Number(number), Date.now());
+  }
 }
 
 export function unwatchPr(db: Database.Database, params: { room: string; repo: string; number: number }): boolean {
@@ -59,25 +100,70 @@ export function listPrWatches(db: Database.Database, room: string): Array<{ agen
   return db.prepare(`SELECT agent, repo, number FROM pr_watches WHERE room = ? ORDER BY created_at`).all(room) as Array<{ agent: string; repo: string; number: number }>;
 }
 
+const conflicting = (pr: PrSnapshot) => pr.mergeable === "CONFLICTING" || pr.mergeState === "DIRTY";
+const ciGreen = (pr: PrSnapshot) => !pr.failing.length && !pr.pending;
+const ready = (pr: PrSnapshot) =>
+  pr.reviewDecision === "APPROVED" && ciGreen(pr) && !conflicting(pr) && pr.mergeState !== "BEHIND" && !pr.openThreads?.length;
+
 export function describeChange(before: PrSnapshot, after: PrSnapshot): string[] {
   const changes: string[] = [];
   if (after.state !== before.state) changes.push(`state ${after.state}`);
   if (after.comments > before.comments) changes.push(`${after.comments - before.comments} new comment(s)`);
   if (after.reviews > before.reviews) changes.push(`${after.reviews - before.reviews} new review(s)`);
   if (after.reviewDecision !== before.reviewDecision && after.reviewDecision) changes.push(`review decision ${after.reviewDecision}`);
-  if (after.mergeable !== before.mergeable && after.mergeable === "CONFLICTING") changes.push("conflicts with its base");
+  if (conflicting(after) && !conflicting(before)) changes.push("conflicts with its base");
+  if (after.mergeState === "BEHIND" && before.mergeState !== "BEHIND") changes.push("behind its base");
   const newlyFailing = after.failing.filter((name) => !before.failing.includes(name));
   if (newlyFailing.length) changes.push(`CI failing: ${newlyFailing.join(", ")}`);
-  if (!after.failing.length && !after.pending && (before.failing.length || before.pending)) changes.push("CI green");
+  if (ciGreen(after) && !ciGreen(before)) changes.push("CI green");
+  if ((after.openThreads?.length ?? 0) > (before.openThreads?.length ?? 0)) changes.push(`${after.openThreads!.length} open review thread(s)`);
+  if (ready(after) && !ready(before)) changes.push("approved, green and mergeable");
+  if (before.queued && !after.queued) changes.push("left the merge queue");
   return changes;
+}
+
+/** What still keeps the PR from merging, each with the move that clears it. */
+export function nextSteps(pr: PrSnapshot, number: number, repo: string): string[] {
+  const steps: string[] = [];
+  if (pr.queued) return steps;
+  if (conflicting(pr)) steps.push("conflicts with its base: rebase onto it and push with --force-with-lease");
+  else if (pr.mergeState === "BEHIND") steps.push("behind its base: rebase onto it and push with --force-with-lease");
+  if (pr.failing.length) {
+    const checks = pr.failingChecks?.length
+      ? pr.failingChecks.map((c) => (c.url ? `${c.name} (${c.url})` : c.name)).join(", ")
+      : pr.failing.join(", ");
+    steps.push(`CI failing: ${checks}. Read the log (gh run view <run> --log-failed), fix the cause, push`);
+  }
+  if (pr.openThreads?.length) {
+    steps.push(
+      `${pr.openThreads.length} unresolved review thread(s): fix or rebut each with evidence, reply, resolve it:\n` +
+        pr.openThreads.map((t) => `  - ${t}`).join("\n")
+    );
+  }
+  if (pr.reviewDecision === "CHANGES_REQUESTED") steps.push("changes requested: once addressed, reply and re-request that reviewer (gh pr edit --add-reviewer)");
+  else if (pr.reviewDecision === "REVIEW_REQUIRED" && ciGreen(pr) && !pr.openThreads?.length) {
+    steps.push("waiting on a human review: ask a reviewer by name");
+  }
+  if (ready(pr)) steps.push(`ready: add it to the merge queue (gh pr merge ${number} --repo ${repo}) and follow it until MERGED`);
+  return steps;
+}
+
+export interface PollOptions {
+  now?: () => number;
+  /** The GitHub login agents push as. Auto-watches of anyone else's PR are dropped. */
+  viewer?: string;
 }
 
 export async function pollPrWatches(
   db: Database.Database,
   fetchPr: FetchPr,
-  onMessage: (room: string) => void
+  onMessage: (room: string) => void,
+  options: PollOptions = {}
 ): Promise<void> {
-  const watches = db.prepare(`SELECT room, agent, repo, number, snapshot FROM pr_watches`).all() as WatchRow[];
+  const now = options.now ?? Date.now;
+  const watches = db
+    .prepare(`SELECT room, agent, repo, number, snapshot, auto, head_since, nudged_at, nudges FROM pr_watches`)
+    .all() as WatchRow[];
   for (const watch of watches) {
     let after: PrSnapshot;
     try {
@@ -87,66 +173,165 @@ export async function pollPrWatches(
     }
     const before = watch.snapshot ? (JSON.parse(watch.snapshot) as PrSnapshot) : null;
     const done = after.state === "MERGED" || after.state === "CLOSED";
-    const changes = before ? describeChange(before, after) : [];
-    if (changes.length || (done && !before)) {
-      const label = `${watch.repo}#${watch.number}`;
-      const text = done
-        ? `${label} is ${after.state}; no longer watching it.`
-        : `${label} changed: ${changes.join("; ")}. Check it (gh pr view ${watch.number} --repo ${watch.repo}) and act under the project's PR rules.`;
+    const label = `${watch.repo}#${watch.number}`;
+
+    if (watch.auto && !before && (done || (options.viewer && after.author && after.author !== options.viewer))) {
+      unwatchPr(db, watch);
+      continue;
+    }
+
+    const send = (message: string, to: string[]): boolean => {
       try {
-        roomSend(db, { room: watch.room, agent: GITHUB_AGENT, message: text, to: [watch.agent] });
+        roomSend(db, { room: watch.room, agent: GITHUB_AGENT, message, to });
         onMessage(watch.room);
+        return true;
       } catch {
         // The room is gone: the watch goes with it.
         unwatchPr(db, watch);
-        continue;
+        return false;
       }
-    }
+    };
+
     if (done) {
+      if (!before || describeChange(before, after).length) send(`${label} is ${after.state}; no longer watching it.`, [watch.agent]);
       unwatchPr(db, watch);
-    } else {
-      db.prepare(`UPDATE pr_watches SET snapshot = ? WHERE room = ? AND repo = ? AND number = ?`).run(
-        JSON.stringify(after), watch.room, watch.repo, watch.number
-      );
+      continue;
     }
+
+    const steps = nextSteps(after, watch.number, watch.repo);
+    const changes = before ? describeChange(before, after) : [];
+    const pushed = !before || after.head !== before.head;
+    let headSince = pushed ? now() : watch.head_since ?? now();
+    let nudgedAt = pushed ? null : watch.nudged_at;
+    let nudges = pushed ? 0 : watch.nudges;
+
+    if (changes.length) {
+      const todo = steps.length ? `\nTo merge it:\n- ${steps.join("\n- ")}` : "";
+      if (!send(`${label} changed: ${changes.join("; ")}.${todo}\nAct under the project's PR rules.`, [watch.agent])) continue;
+      nudgedAt = now();
+    } else if (steps.length && nudges <= PR_NUDGES_BEFORE_HUMAN && now() - Math.max(headSince, nudgedAt ?? 0) >= PR_STALL_MS) {
+      const minutes = Math.round((now() - headSince) / 60000);
+      const escalate = nudges === PR_NUDGES_BEFORE_HUMAN;
+      const head = after.head ? ` on ${after.head.slice(0, 8)}` : "";
+      const text =
+        `${label} has not moved for ${minutes} min${head}. To merge it:\n- ${steps.join("\n- ")}` +
+        (escalate ? "\nStill stuck after earlier nudges: human, it needs you or a decision." : "\nAct on it now, or say here what blocks you.");
+      if (!send(text, escalate ? [watch.agent, "human"] : [watch.agent])) continue;
+      nudgedAt = now();
+      nudges += 1;
+    }
+
+    db.prepare(
+      `UPDATE pr_watches SET snapshot = ?, head_since = ?, nudged_at = ?, nudges = ? WHERE room = ? AND repo = ? AND number = ?`
+    ).run(JSON.stringify(after), headSince, nudgedAt, nudges, watch.room, watch.repo, watch.number);
   }
 }
 
-interface GhPr {
+const PR_QUERY = `query($owner: String!, $name: String!, $number: Int!) {
+  repository(owner: $owner, name: $name) {
+    pullRequest(number: $number) {
+      state reviewDecision mergeable mergeStateStatus headRefOid isInMergeQueue
+      author { login }
+      reviews { totalCount }
+      comments { totalCount }
+      reviewThreads(first: 100) { nodes { isResolved path comments(first: 1) { nodes { author { login } body } } } }
+      commits(last: 1) { nodes { commit { statusCheckRollup { contexts(first: 100) { nodes {
+        __typename
+        ... on CheckRun { name status conclusion detailsUrl }
+        ... on StatusContext { context state targetUrl }
+      } } } } } }
+    }
+  }
+}`;
+
+interface GqlContext {
+  __typename: string;
+  name?: string;
+  status?: string;
+  conclusion?: string | null;
+  detailsUrl?: string;
+  context?: string;
+  state?: string;
+  targetUrl?: string | null;
+}
+
+interface GqlPr {
   state: string;
   reviewDecision: string | null;
   mergeable: string;
-  reviews: unknown[];
-  comments: unknown[];
-  statusCheckRollup: Array<{ name?: string; context?: string; status?: string; conclusion?: string; state?: string }>;
+  mergeStateStatus: string;
+  headRefOid: string;
+  isInMergeQueue: boolean;
+  author: { login: string } | null;
+  reviews: { totalCount: number };
+  comments: { totalCount: number };
+  reviewThreads: { nodes: Array<{ isResolved: boolean; path: string; comments: { nodes: Array<{ author: { login: string } | null; body: string }> } }> };
+  commits: { nodes: Array<{ commit: { statusCheckRollup: { contexts: { nodes: GqlContext[] } } | null } }> };
+}
+
+const FAILED = ["FAILURE", "ERROR", "TIMED_OUT", "CANCELLED", "ACTION_REQUIRED", "STARTUP_FAILURE"];
+
+/** One line a reader can act on: drops HTML comments and markdown, keeps the title. */
+export function threadExcerpt(path: string, author: string, body: string): string {
+  const text = body
+    .replace(/<!--[\s\S]*?-->/g, "")
+    .replace(/[*_`#>]/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+  return `${path} [${author}]: ${text.length > 160 ? `${text.slice(0, 157)}...` : text}`;
+}
+
+export function snapshotFromGraphql(pr: GqlPr): PrSnapshot {
+  const contexts = pr.commits.nodes[0]?.commit.statusCheckRollup?.contexts.nodes ?? [];
+  const failingChecks = contexts
+    .filter((c) => FAILED.includes((c.conclusion ?? c.state ?? "").toUpperCase()))
+    .map((c) => ({ name: c.name ?? c.context ?? "?", url: c.detailsUrl ?? c.targetUrl ?? "" }));
+  return {
+    state: pr.state,
+    reviewDecision: pr.reviewDecision ?? "",
+    mergeable: pr.mergeable,
+    mergeState: pr.mergeStateStatus,
+    head: pr.headRefOid,
+    queued: pr.isInMergeQueue,
+    author: pr.author?.login ?? "",
+    reviews: pr.reviews.totalCount,
+    comments: pr.comments.totalCount,
+    failing: failingChecks.map((c) => c.name),
+    failingChecks,
+    pending: contexts.filter((c) =>
+      c.__typename === "CheckRun" ? c.status !== "COMPLETED" : ["PENDING", "EXPECTED"].includes(c.state ?? "")
+    ).length,
+    openThreads: pr.reviewThreads.nodes
+      .filter((t) => !t.isResolved)
+      .slice(0, 8)
+      .map((t) => {
+        const first = t.comments.nodes[0];
+        return threadExcerpt(t.path, first?.author?.login ?? "?", first?.body ?? "");
+      }),
+  };
 }
 
 export const ghFetchPr: FetchPr = (repo, number) =>
   new Promise((resolve, reject) => {
+    const [owner, name] = repo.split("/");
     execFile(
       "gh",
-      ["pr", "view", String(number), "--repo", repo, "--json", "state,reviewDecision,mergeable,reviews,comments,statusCheckRollup"],
-      { timeout: 30_000 },
+      ["api", "graphql", "-f", `query=${PR_QUERY}`, "-f", `owner=${owner}`, "-f", `name=${name}`, "-F", `number=${number}`],
+      { timeout: 30_000, maxBuffer: 8 * 1024 * 1024 },
       (error, stdout) => {
         if (error) return reject(error);
         try {
-          const pr = JSON.parse(stdout) as GhPr;
-          const checks = pr.statusCheckRollup ?? [];
-          const outcome = (c: GhPr["statusCheckRollup"][number]) => c.conclusion || c.state || "";
-          resolve({
-            state: pr.state,
-            reviewDecision: pr.reviewDecision ?? "",
-            mergeable: pr.mergeable,
-            reviews: pr.reviews?.length ?? 0,
-            comments: pr.comments?.length ?? 0,
-            failing: checks
-              .filter((c) => ["FAILURE", "ERROR", "TIMED_OUT", "CANCELLED", "ACTION_REQUIRED"].includes(outcome(c)))
-              .map((c) => c.name || c.context || "?"),
-            pending: checks.filter((c) => (c.status && c.status !== "COMPLETED") || outcome(c) === "PENDING").length,
-          });
+          const pr = JSON.parse(stdout).data?.repository?.pullRequest as GqlPr | undefined;
+          if (!pr) return reject(new Error(`${repo}#${number} not found`));
+          resolve(snapshotFromGraphql(pr));
         } catch (parseError) {
           reject(parseError);
         }
       }
     );
+  });
+
+export const ghViewer = (): Promise<string> =>
+  new Promise((resolve) => {
+    execFile("gh", ["api", "user", "--jq", ".login"], { timeout: 15_000 }, (error, stdout) => resolve(error ? "" : stdout.trim()));
   });

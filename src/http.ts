@@ -22,7 +22,7 @@ import { VERSION } from "./version.js";
 import { TOOL_CATALOG } from "./catalog.js";
 import { RoomWaitRegistry, withWaitLiveness } from "./wait.js";
 import { WakeService } from "./wake.js";
-import { PR_POLL_MS, ghFetchPr, pollPrWatches } from "./prwatch.js";
+import { PR_POLL_MS, ghFetchPr, ghViewer, pollPrWatches } from "./prwatch.js";
 
 export function createHttpApp(
   db: Database.Database,
@@ -148,13 +148,23 @@ export function createHttpApp(
   orphanTimer.unref();
 
   let polling = false;
+  let viewer = "";
   const prTimer = setInterval(() => {
     if (polling) return;
     polling = true;
-    pollPrWatches(db, ghFetchPr, (room) => {
-      waitRegistry.notify(room);
-      wakeService.wakeRoom(db, room);
-    })
+    (viewer ? Promise.resolve(viewer) : ghViewer())
+      .then((login) => {
+        viewer = login;
+        return pollPrWatches(
+          db,
+          ghFetchPr,
+          (room) => {
+            waitRegistry.notify(room);
+            wakeService.wakeRoom(db, room);
+          },
+          { viewer }
+        );
+      })
       .catch(() => {
         /* retried on the next tick */
       })

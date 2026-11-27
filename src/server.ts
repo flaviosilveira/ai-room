@@ -30,7 +30,7 @@ import { decideApproval } from "./approvals.js";
 import { proposeKnowledge, readKnowledge, writeRoomSummary } from "./knowledge.js";
 import { EFFORTS } from "./types.js";
 import { WAKE_KINDS, WakeService, parseWakeSpec } from "./wake.js";
-import { listPrWatches, parsePr, unwatchPr, watchPr } from "./prwatch.js";
+import { autoWatchPrs, listPrWatches, parsePr, unwatchPr, watchPr } from "./prwatch.js";
 import {
   DEFAULT_WAIT_MS,
   HEARTBEAT_MS,
@@ -93,6 +93,7 @@ export function createAiRoomServer(
     },
     async ({ room, agent, message, to }) => {
       const result = roomSend(db, { room, agent, message, to });
+      autoWatchPrs(db, { room, agent, message });
       waitRegistry.notify(room);
       // Anyone idle in this room is asleep by design; this is what brings them
       // back, and only when they actually have something unread.
@@ -105,7 +106,7 @@ export function createAiRoomServer(
     "room_watch_pr",
     {
       description:
-        "Follow a pull request you opened or were asked to babysit. The server checks it every few minutes and, when it gets a new comment or review, an approval, a conflict with its base, failing or newly green CI, or is merged or closed, sends you a room message from 'github' that wakes you. So you can go idle instead of polling. Merged or closed ends the watch; stop: true ends it earlier.",
+        "Follow a pull request you opened or were asked to babysit. Posting the PR's link in the room already does this for you. The server checks it every few minutes and sends you a room message from 'github' that wakes you: on a new comment or review, an approval, a conflict with or falling behind its base, failing or newly green CI, new unresolved review threads, or being ready for the merge queue; and again when it sits blocked on the same head for a while. Each message lists what still keeps it from merging and the move that clears it. So you can go idle instead of polling. Merged or closed ends the watch; stop: true ends it earlier.",
       inputSchema: {
         room: z.string(),
         agent: z.string(),
