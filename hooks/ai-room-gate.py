@@ -239,6 +239,25 @@ def inside(path, roots):
     return any(path == root or path.startswith(root.rstrip("/") + "/") for root in roots)
 
 
+def git_common_dir(path):
+    """The repository a path belongs to, the same for every worktree of it."""
+    folder = path
+    while folder and not os.path.isdir(folder):
+        folder = os.path.dirname(folder)
+    try:
+        result = subprocess.run(["git", "-C", folder, "rev-parse", "--path-format=absolute", "--git-common-dir"],
+                                capture_output=True, text=True, timeout=3)
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    return os.path.realpath(result.stdout.strip()) if result.returncode == 0 else ""
+
+
+def same_repository(path, cwd):
+    """An agent that cd'd into one worktree still edits its own repository in another."""
+    repo = git_common_dir(cwd) if cwd else ""
+    return bool(repo) and not inside(path, [repo]) and git_common_dir(path) == repo
+
+
 def ask_human(room, agent, action, reason, tier):
     """Files the request; True only if this exact action was already allowed by someone the tier allows."""
     body = json.dumps({"room": room, "agent": agent, "action": action, "reason": reason, "tier": tier}).encode()
@@ -360,7 +379,7 @@ def decide(harness, payload, room, agent):
     elif command is None and EDIT_TOOL.search(tool):
         roots = [os.path.realpath(p) for p in [*workspaces, cwd or os.getcwd(), *SCRATCH] if p]
         targets = paths_in(args)
-        if not targets or all(inside(path, roots) for path in targets):
+        if not targets or all(inside(path, roots) or same_repository(path, cwd or os.getcwd()) for path in targets):
             return "allow", "an edit inside the workspace"
         reason = "an edit outside the workspace"
         if any(inside(path, [os.path.realpath(p) for p in SYSTEM_PATHS]) for path in targets):

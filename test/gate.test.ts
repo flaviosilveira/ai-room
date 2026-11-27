@@ -249,4 +249,23 @@ describe.skipIf(!hasPython)("ai-room gate", { timeout: 30_000 }, () => {
     expect(edit(path.join(dir, "src", "a.ts"))).toBe("allow");
     expect(edit("/etc/hosts")).toBe("deny");
   });
+
+  it("counts another worktree of the same repository as the workspace", () => {
+    const repo = path.join(dir, "repo");
+    const worktree = path.join(dir, "repo-wt");
+    const other = path.join(dir, "other");
+    const git = (cwd: string, ...args: string[]) => spawnSync("git", args, { cwd, encoding: "utf8" });
+    for (const folder of [repo, other]) {
+      fs.mkdirSync(folder, { recursive: true });
+      git(folder, "init", "-q");
+      git(folder, "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "--allow-empty", "-m", "init");
+    }
+    git(repo, "worktree", "add", "-q", worktree);
+    const edit = (cwd: string, file: string) =>
+      run("claude", "claude", { tool_name: "Edit", tool_input: { file_path: file }, cwd })?.hookSpecificOutput?.permissionDecision;
+    expect(edit(worktree, path.join(repo, "src", "a.ts"))).toBe("allow");
+    expect(edit(repo, path.join(worktree, "a.ts"))).toBe("allow");
+    expect(edit(worktree, path.join(other, "a.ts"))).toBe("deny");
+    expect(edit(worktree, path.join(repo, ".git", "hooks", "pre-push"))).toBe("deny");
+  });
 });
