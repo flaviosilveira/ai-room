@@ -174,6 +174,8 @@ function renderStatus(participants: ParticipantView[]): string {
   return `${C.dim}${stamp(Date.now())} —${C.reset} ${parts.join("  ") || `${C.dim}room is empty${C.reset}`}`;
 }
 
+const ATTENTION_DELAY_MS = 20_000;
+
 /** Agents whose status means a human has to go look at them. */
 function needsAttention(participants: ParticipantView[]): ParticipantView[] {
   return participants.filter(
@@ -788,6 +790,7 @@ export async function runConsole(
 
   // --- live feed -----------------------------------------------------------
   let alerted = "";
+  let alertTimer: NodeJS.Timeout | undefined;
   // With a lead the human hears one voice; teammates' messages stay in the
   // room, and /all brings them back here.
   let leads = new Set<string>();
@@ -918,13 +921,21 @@ export async function runConsole(
           if (!statusPane) emit(rl, renderStatus(participants));
           const stuck = needsAttention(participants);
           const fingerprint = stuck.map((p) => `${p.agent}:${p.status}`).join(",");
-          if (fingerprint && fingerprint !== alerted) {
-            for (const p of stuck) {
-              emit(
-                rl,
-                `${C.alert}${C.bold}→ ${p.agent} needs you${C.reset} ${C.dim}(${p.status})${C.reset}  ` +
-                  `use ${C.bold}/attach ${p.agent}${C.reset}`
-              );
+          if (fingerprint !== alerted) {
+            clearTimeout(alertTimer);
+            // Codex reports approval_required before every escalation its own
+            // reviewer then approves in seconds; only a block that lasts is a
+            // prompt waiting for the human.
+            if (fingerprint) {
+              alertTimer = setTimeout(() => {
+                for (const p of stuck.filter((s) => declared.get(s.agent) === s.status)) {
+                  emit(
+                    rl,
+                    `${C.alert}${C.bold}→ ${p.agent} needs you${C.reset} ${C.dim}(${p.status})${C.reset}  ` +
+                      `use ${C.bold}/attach ${p.agent}${C.reset}`
+                  );
+                }
+              }, ATTENTION_DELAY_MS);
             }
           }
           alerted = fingerprint;

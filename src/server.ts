@@ -379,7 +379,7 @@ export function createAiRoomServer(
     "room_set_status",
     {
       description:
-        "Publish observable agent state. Set approval_required before entering a harness approval prompt; this reports the block but never bypasses approval.",
+        "Publish observable agent state. Set approval_required only when a human has to answer a prompt in your pane, not for an escalation your harness's own reviewer approves; this reports the block but never bypasses approval.",
       inputSchema: {
         room: z.string(),
         agent: z.string(),
