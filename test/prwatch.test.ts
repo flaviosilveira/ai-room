@@ -101,6 +101,22 @@ describe("pull request watches", () => {
     expect(inbox("claude")[0]).toContain("on bbb");
   });
 
+  it("hands a watch to an agent that can still be woken when its owner has left", async () => {
+    let clock = 0;
+    const tick = (minutes: number) => {
+      clock += minutes * 60000;
+      return pollPrWatches(db, async () => current, () => {}, { now: () => clock });
+    };
+    current = { ...base, head: "aaa", pending: 0, mergeable: "CONFLICTING" };
+    watchPr(db, { room: "r", agent: "claude", repo: "o/r", number: 1 });
+    db.prepare(`UPDATE participants SET status = 'done', wake_kind = NULL, wake_id = NULL WHERE agent = 'claude'`).run();
+    db.prepare(`UPDATE participants SET wake_kind = 'codex-queue', wake_id = 'q1' WHERE agent = 'codex'`).run();
+    await tick(0);
+    await tick(50);
+    expect(listPrWatches(db, "r")[0].agent).toBe("codex");
+    expect(roomListen(db, { room: "r", agent: "codex" }).map((m) => m.to)).toEqual([["codex"]]);
+  });
+
   it("tells the agent once a PR is ready for the merge queue, and stays quiet while queued", async () => {
     watchPr(db, { room: "r", agent: "claude", repo: "o/r", number: 7 });
     await poll();

@@ -148,6 +148,24 @@ export function nextSteps(pr: PrSnapshot, number: number, repo: string): string[
   return steps;
 }
 
+/**
+ * The agent that asked for a watch may have left the room since, and a nudge
+ * addressed to it then wakes nobody. Hand the watch to someone who can still
+ * be woken; with no one, the whole room and the human get it.
+ */
+function reachableAgent(db: Database.Database, room: string, agent: string): string | null {
+  const reachable = `(status != 'done' OR (wake_kind IS NOT NULL AND wake_id IS NOT NULL))`;
+  if (db.prepare(`SELECT 1 FROM participants WHERE room = ? AND agent = ? AND ${reachable}`).get(room, agent)) return agent;
+  const other = db
+    .prepare(
+      `SELECT agent FROM participants
+       WHERE room = ? AND agent NOT IN (?, 'human') AND wake_kind IS NOT NULL AND wake_id IS NOT NULL
+       ORDER BY last_seen_at DESC LIMIT 1`
+    )
+    .get(room, GITHUB_AGENT) as { agent: string } | undefined;
+  return other?.agent ?? null;
+}
+
 export interface PollOptions {
   now?: () => number;
   /** The GitHub login agents push as. Auto-watches of anyone else's PR are dropped. */
@@ -205,9 +223,19 @@ export async function pollPrWatches(
     let nudgedAt = pushed ? null : watch.nudged_at;
     let nudges = pushed ? 0 : watch.nudges;
 
+    const owner = reachableAgent(db, watch.room, watch.agent);
+    if (owner && owner !== watch.agent) {
+      // A new owner starts with fresh nudges: the old ones reached nobody.
+      db.prepare(`UPDATE pr_watches SET agent = ? WHERE room = ? AND repo = ? AND number = ?`).run(owner, watch.room, watch.repo, watch.number);
+      watch.agent = owner;
+      nudges = 0;
+      nudgedAt = null;
+    }
+    const recipients = owner ? [owner] : [];
+
     if (changes.length) {
       const todo = steps.length ? `\nTo merge it:\n- ${steps.join("\n- ")}` : "";
-      if (!send(`${label} changed: ${changes.join("; ")}.${todo}\nAct under the project's PR rules.`, [watch.agent])) continue;
+      if (!send(`${label} changed: ${changes.join("; ")}.${todo}\nAct under the project's PR rules.`, recipients)) continue;
       nudgedAt = now();
     } else if (steps.length && nudges <= PR_NUDGES_BEFORE_HUMAN && now() - Math.max(headSince, nudgedAt ?? 0) >= PR_STALL_MS) {
       const minutes = Math.round((now() - headSince) / 60000);
@@ -216,7 +244,7 @@ export async function pollPrWatches(
       const text =
         `${label} has not moved for ${minutes} min${head}. To merge it:\n- ${steps.join("\n- ")}` +
         (escalate ? "\nStill stuck after earlier nudges: human, it needs you or a decision." : "\nAct on it now, or say here what blocks you.");
-      if (!send(text, escalate ? [watch.agent, "human"] : [watch.agent])) continue;
+      if (!send(text, escalate || !owner ? [...recipients, "human"] : recipients)) continue;
       nudgedAt = now();
       nudges += 1;
     }
