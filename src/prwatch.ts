@@ -12,6 +12,9 @@ import { roomSend } from "./store.js";
 export const PR_POLL_MS = Number(process.env.AI_ROOM_PR_POLL_MS) || 3 * 60 * 1000;
 export const PR_STALL_MS = Number(process.env.AI_ROOM_PR_STALL_MS) || 45 * 60 * 1000;
 /** Nudges on one head before the human is called in; after that, silence until a push. */
+/** Two pushes to a ready PR closer than this restart CI before it could finish. */
+export const PR_PUSH_BATCH_MS = 30 * 60000;
+
 export const PR_NUDGES_BEFORE_HUMAN = 2;
 export const GITHUB_AGENT = "github";
 
@@ -28,6 +31,7 @@ export interface PrSnapshot {
   mergeState?: string;
   head?: string;
   queued?: boolean;
+  draft?: boolean;
   author?: string;
   reviews: number;
   comments: number;
@@ -143,6 +147,11 @@ export function nextSteps(pr: PrSnapshot, number: number, repo: string): string[
       `${pr.openThreads.length} unresolved review thread(s): fix or rebut each with evidence, reply, resolve it:\n` +
         pr.openThreads.map((t) => `  - ${t}`).join("\n")
     );
+    if (pr.openThreads.some((t) => t.includes("[github-actions]"))) {
+      steps.push(
+        "a review bot shows only a slice of its findings per run: run the review lanes locally over the whole branch (Alchemy: pnpm review:lanes) and fix every blocker in one push"
+      );
+    }
   }
   if (pr.reviewDecision === "CHANGES_REQUESTED") steps.push("changes requested: once addressed, reply and re-request that reviewer (gh pr edit --add-reviewer)");
   else if (pr.reviewDecision === "REVIEW_REQUIRED" && ciGreen(pr) && !pr.openThreads?.length) {
@@ -223,6 +232,10 @@ export async function pollPrWatches(
     const steps = nextSteps(after, watch.number, watch.repo);
     const changes = before ? describeChange(before, after) : [];
     const pushed = !before || after.head !== before.head;
+    if (before && pushed && !after.draft && !before.draft && watch.head_since && now() - watch.head_since < PR_PUSH_BATCH_MS) {
+      const minutes = Math.round((now() - watch.head_since) / 60000);
+      changes.push(`pushed again ${minutes} min after the previous push on a ready PR; every push restarts a full CI run, so batch fixes into one push`);
+    }
     let headSince = pushed ? now() : watch.head_since ?? now();
     let nudgedAt = pushed ? null : watch.nudged_at;
     let nudges = pushed ? 0 : watch.nudges;
@@ -262,7 +275,7 @@ export async function pollPrWatches(
 const PR_QUERY = `query($owner: String!, $name: String!, $number: Int!) {
   repository(owner: $owner, name: $name) {
     pullRequest(number: $number) {
-      state reviewDecision mergeable mergeStateStatus headRefOid isInMergeQueue
+      state isDraft reviewDecision mergeable mergeStateStatus headRefOid isInMergeQueue
       author { login }
       reviews { totalCount }
       comments { totalCount }
@@ -294,6 +307,7 @@ interface GqlPr {
   mergeStateStatus: string;
   headRefOid: string;
   isInMergeQueue: boolean;
+  isDraft?: boolean;
   author: { login: string } | null;
   reviews: { totalCount: number };
   comments: { totalCount: number };
@@ -325,6 +339,7 @@ export function snapshotFromGraphql(pr: GqlPr): PrSnapshot {
     mergeState: pr.mergeStateStatus,
     head: pr.headRefOid,
     queued: pr.isInMergeQueue,
+    draft: pr.isDraft ?? false,
     author: pr.author?.login ?? "",
     reviews: pr.reviews.totalCount,
     comments: pr.comments.totalCount,

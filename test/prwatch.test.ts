@@ -101,6 +101,37 @@ describe("pull request watches", () => {
     expect(inbox("claude")[0]).toContain("on bbb");
   });
 
+  it("asks for the whole review backlog when a review bot opens a thread", async () => {
+    watchPr(db, { room: "r", agent: "claude", repo: "o/r", number: 1 });
+    await poll();
+    current = { ...base, openThreads: ["a.ts [github-actions]: Bloqueante deadlock"] };
+    await poll();
+    expect(inbox("claude")[0]).toContain("pnpm review:lanes");
+  });
+
+  it("warns when a ready PR gets pushes closer than a CI run, not a draft", async () => {
+    let clock = 0;
+    const tick = (minutes: number) => {
+      clock += minutes * 60000;
+      return pollPrWatches(db, async () => current, () => {}, { now: () => clock });
+    };
+    watchPr(db, { room: "r", agent: "claude", repo: "o/r", number: 1 });
+    current = { ...base, head: "a", draft: true };
+    await tick(0);
+    current = { ...current, head: "b" };
+    await tick(5);
+    expect(inbox("claude")).toEqual([]);
+    current = { ...current, head: "c", draft: false };
+    await tick(5);
+    inbox("claude");
+    current = { ...current, head: "d" };
+    await tick(10);
+    expect(inbox("claude")[0]).toContain("pushed again 10 min after the previous push");
+    current = { ...current, head: "e" };
+    await tick(40);
+    expect(inbox("claude")).toEqual([]);
+  });
+
   it("hands a watch to an agent that can still be woken when its owner has left", async () => {
     let clock = 0;
     const tick = (minutes: number) => {
