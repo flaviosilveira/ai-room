@@ -120,9 +120,11 @@ describe("pull request watches", () => {
   it("tells the agent once a PR is ready for the merge queue, and stays quiet while queued", async () => {
     watchPr(db, { room: "r", agent: "claude", repo: "o/r", number: 7 });
     await poll();
-    current = { ...base, pending: 0, reviewDecision: "APPROVED", mergeState: "CLEAN" };
+    current = { ...base, pending: 0, reviewDecision: "APPROVED", mergeState: "BEHIND" };
     await poll();
-    expect(inbox("claude")[0]).toContain("gh pr merge 7 --repo o/r");
+    const [readyMessage] = inbox("claude");
+    expect(readyMessage).toContain("gh pr merge 7 --repo o/r");
+    expect(readyMessage).not.toContain("rebase");
     current = { ...current, queued: true };
     await poll();
     expect(inbox("claude")).toEqual([]);

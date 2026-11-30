@@ -103,7 +103,7 @@ export function listPrWatches(db: Database.Database, room: string): Array<{ agen
 const conflicting = (pr: PrSnapshot) => pr.mergeable === "CONFLICTING" || pr.mergeState === "DIRTY";
 const ciGreen = (pr: PrSnapshot) => !pr.failing.length && !pr.pending;
 const ready = (pr: PrSnapshot) =>
-  pr.reviewDecision === "APPROVED" && ciGreen(pr) && !conflicting(pr) && pr.mergeState !== "BEHIND" && !pr.openThreads?.length;
+  pr.reviewDecision === "APPROVED" && ciGreen(pr) && !conflicting(pr) && !pr.openThreads?.length;
 
 export function describeChange(before: PrSnapshot, after: PrSnapshot): string[] {
   const changes: string[] = [];
@@ -112,7 +112,6 @@ export function describeChange(before: PrSnapshot, after: PrSnapshot): string[] 
   if (after.reviews > before.reviews) changes.push(`${after.reviews - before.reviews} new review(s)`);
   if (after.reviewDecision !== before.reviewDecision && after.reviewDecision) changes.push(`review decision ${after.reviewDecision}`);
   if (conflicting(after) && !conflicting(before)) changes.push("conflicts with its base");
-  if (after.mergeState === "BEHIND" && before.mergeState !== "BEHIND") changes.push("behind its base");
   const newlyFailing = after.failing.filter((name) => !before.failing.includes(name));
   if (newlyFailing.length) changes.push(`CI failing: ${newlyFailing.join(", ")}`);
   if (ciGreen(after) && !ciGreen(before)) changes.push("CI green");
@@ -127,12 +126,17 @@ export function nextSteps(pr: PrSnapshot, number: number, repo: string): string[
   const steps: string[] = [];
   if (pr.queued) return steps;
   if (conflicting(pr)) steps.push("conflicts with its base: rebase onto it and push with --force-with-lease");
-  else if (pr.mergeState === "BEHIND") steps.push("behind its base: rebase onto it and push with --force-with-lease");
   if (pr.failing.length) {
     const checks = pr.failingChecks?.length
       ? pr.failingChecks.map((c) => (c.url ? `${c.name} (${c.url})` : c.name)).join(", ")
       : pr.failing.join(", ");
-    steps.push(`CI failing: ${checks}. Read the log (gh run view <run> --log-failed), fix the cause, push`);
+    steps.push(
+      `CI failing: ${checks}. Read the log (gh run view <run> --log-failed). ` +
+        `Infrastructure (exit 137 / Killed, "canceled by GitHub", lost runner): gh run rerun <run> --failed, no push. ` +
+        `Otherwise fix the cause and push`
+    );
+    // A merge queue tests the PR on top of its base, so behind alone never needs a rebase; only red CI might be drift.
+    if (pr.mergeState === "BEHIND" && !conflicting(pr)) steps.push("behind its base: if the failure is in code this PR does not touch, rebase onto it and push with --force-with-lease");
   }
   if (pr.openThreads?.length) {
     steps.push(
