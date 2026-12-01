@@ -61,6 +61,8 @@ describe("questions for the human", () => {
     ask("codex found it in the pipeline. [CLOSED #21]");
     expect(openQuestions(db, "r").map((q) => q.n)).toEqual([22]);
     expect(openQuestions(db, "r", Date.now() + 25 * 3_600_000)).toEqual([]);
+    ask("[FOR YOU #23] Refund flow fixed. Send another refund to test it.");
+    expect(openQuestions(db, "r").map((q) => q.n)).toEqual([22]);
     db.close();
   });
 

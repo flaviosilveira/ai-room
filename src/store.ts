@@ -979,6 +979,8 @@ export function openQuestions(db: Database.Database, room: string, now = Date.no
   for (const event of events) {
     if ("ask" in event && event.ask) {
       for (const n of numbers(event.ask.content, CLOSED)) open.delete(n);
+      // Without a question mark it is an update wearing the tag; the human has nothing to answer.
+      if (!event.ask.content.includes("?")) continue;
       for (const n of numbers(event.ask.content, QUESTION)) {
         open.set(n, { n, messageId: event.ask.id, agent: event.ask.agent, text: event.ask.content.trim() });
       }
