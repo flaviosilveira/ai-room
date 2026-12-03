@@ -45,6 +45,8 @@ def last_room_call(transcript_path):
     except OSError:
         return None
 
+    found = None
+    joined = set()
     for line in reversed(lines):
         line = line.strip()
         if not line or "room_" not in line:
@@ -67,10 +69,15 @@ def last_room_call(transcript_path):
             room, agent = params.get("room"), params.get("agent")
             if not room or not agent:
                 continue
-            if bare == "room_leave":
-                return (room, agent, True)
-            if bare in ROOM_TOOLS:
-                return (room, agent, False)
+            if bare == "room_join":
+                joined.add((room, agent))
+            if found is None and bare == "room_leave":
+                found = (room, agent, True)
+            elif found is None and bare in ROOM_TOOLS:
+                found = (room, agent, False)
+    # A one-off room_send from a session that never joined is not membership.
+    if found and (found[0], found[1]) in joined:
+        return found
     return None
 
 
