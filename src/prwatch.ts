@@ -125,11 +125,21 @@ export function describeChange(before: PrSnapshot, after: PrSnapshot): string[] 
   return changes;
 }
 
+/** Repositories where every push starts a Preppie review and only a person merges. */
+const PREPPIE_REVIEWED = /^ePrep\//i;
+
 /** What still keeps the PR from merging, each with the move that clears it. */
 export function nextSteps(pr: PrSnapshot, number: number, repo: string): string[] {
   const steps: string[] = [];
   if (pr.queued) return steps;
-  if (conflicting(pr)) steps.push("conflicts with its base: rebase onto it and push with --force-with-lease");
+  const preppie = PREPPIE_REVIEWED.test(repo);
+  if (conflicting(pr)) {
+    steps.push(
+      preppie
+        ? "conflicts with its base: add review:hold, answer the open findings, rebase and push once with --force-with-lease (every push starts a Preppie review)"
+        : "conflicts with its base: rebase onto it and push with --force-with-lease"
+    );
+  }
   if (pr.failing.length) {
     const checks = pr.failingChecks?.length
       ? pr.failingChecks.map((c) => (c.url ? `${c.name} (${c.url})` : c.name)).join(", ")
@@ -144,7 +154,7 @@ export function nextSteps(pr: PrSnapshot, number: number, repo: string): string[
   }
   if (pr.openThreads?.length) {
     steps.push(
-      `${pr.openThreads.length} unresolved review thread(s): fix or rebut each with evidence, reply, resolve it:\n` +
+      `${pr.openThreads.length} unresolved review thread(s): ${preppie ? "answer them with /aspen:address-findings before pushing" : "fix or rebut each with evidence, reply, resolve it"}:\n` +
         pr.openThreads.map((t) => `  - ${t}`).join("\n")
     );
     if (pr.openThreads.some((t) => t.includes("[github-actions]"))) {
@@ -157,7 +167,8 @@ export function nextSteps(pr: PrSnapshot, number: number, repo: string): string[
   else if (pr.reviewDecision === "REVIEW_REQUIRED" && ciGreen(pr) && !pr.openThreads?.length) {
     steps.push("waiting on a human review: ask a reviewer by name");
   }
-  if (ready(pr)) steps.push(`ready: add it to the merge queue (gh pr merge ${number} --repo ${repo}) and follow it until MERGED`);
+  if (ready(pr) && preppie) steps.push("ready: run /aspen:review and hand the merge call to the human; never merge it yourself");
+  else if (ready(pr)) steps.push(`ready: add it to the merge queue (gh pr merge ${number} --repo ${repo}) and follow it until MERGED`);
   return steps;
 }
 

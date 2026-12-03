@@ -161,6 +161,19 @@ describe("pull request watches", () => {
     expect(inbox("claude")).toEqual([]);
   });
 
+  it("keeps an ePrep PR to one push per review and leaves its merge to a person", async () => {
+    watchPr(db, { room: "r", agent: "claude", repo: "ePrep/backend", number: 7 });
+    await poll();
+    current = { ...base, pending: 0, mergeable: "CONFLICTING" };
+    await poll();
+    expect(inbox("claude")[0]).toContain("add review:hold");
+    current = { ...base, pending: 0, reviewDecision: "APPROVED" };
+    await poll();
+    const [readyMessage] = inbox("claude");
+    expect(readyMessage).toContain("/aspen:review");
+    expect(readyMessage).not.toContain("gh pr merge");
+  });
+
   it("follows a PR link an agent posts, unless it is closed or someone else's", async () => {
     autoWatchPrs(db, { room: "r", agent: "codex", message: "PR: https://github.com/o/r/pull/5 and https://github.com/o/r/pull/6 and https://github.com/o/r/pull/8" });
     autoWatchPrs(db, { room: "r", agent: "github", message: "https://github.com/o/r/pull/9" });
