@@ -147,7 +147,11 @@ describe.skipIf(!hasPython)("ai-room gate", { timeout: 30_000 }, () => {
     expect(push(alchemy, "git push --force-with-lease && psql")).toBe("deny");
     expect(push(alchemy, "git push --force-with-lease $(echo x)")).toBe("deny");
     expect(push(alchemy, "git push --force-with-lease=refs/heads/feat/x:abc origin wip/x:refs/heads/feat/x 2>&1 | grep -v token | tail -15")).toBe("allow");
-    expect(push(alchemy, "git push --force-with-lease origin feat/x > out.txt")).toBe("deny");
+    expect(push(alchemy, "git push --force-with-lease origin feat/x > out.txt")).toBe("allow");
+    expect(push(alchemy, "git push --force-with-lease origin feat/x > /tmp/push.log 2>&1")).toBe("allow");
+    expect(push(alchemy, "git push --force-with-lease origin feat/x > /etc/push.log")).toBe("deny");
+    expect(push(elsewhere, `cd ${alchemy} && git push --force-with-lease origin feat/x`)).toBe("allow");
+    expect(push(alchemy, `cd ${alchemy} && cd ${elsewhere} && git push --force-with-lease origin feat/x`)).toBe("deny");
     expect(push(alchemy, `cd ${elsewhere} && git push --force-with-lease origin feat/x`)).toBe("deny");
     expect(push(alchemy, "git push --force-with-lease origin +feat/x")).toBe("deny");
     expect(push(alchemy, "git push --force-with-lease origin --delete feat/x")).toBe("deny");
@@ -271,6 +275,15 @@ describe.skipIf(!hasPython)("ai-room gate", { timeout: 30_000 }, () => {
     expect(call("git push --force origin main", "other")).not.toBe("allow");
   });
 
+  it("keeps keys and passwords out of a filed request", () => {
+    const script = `import importlib.util,sys;s=importlib.util.spec_from_file_location("g",sys.argv[1]);g=importlib.util.module_from_spec(s);s.loader.exec_module(g);print(g.redact(sys.argv[2]))`;
+    const redact = (text: string) => spawnSync("python3", ["-c", script, GATE, text], { encoding: "utf8" }).stdout.trim();
+    const out = redact('export AWS_ACCESS_KEY_ID="ASIAABCDEFGHIJKLMNOP" AWS_SECRET_ACCESS_KEY="ab/cd+ef" PGPASSWORD=hunter2 && git push');
+    for (const secret of ["ASIAABCDEFGHIJKLMNOP", "ab/cd+ef", "hunter2"]) expect(out).not.toContain(secret);
+    expect(out).toContain("git push");
+    expect(redact("git push origin feat/token-refresh")).toBe("git push origin feat/token-refresh");
+  });
+
   it("counts another worktree of the same repository as the workspace", () => {
     const repo = path.join(dir, "repo");
     const worktree = path.join(dir, "repo-wt");
@@ -288,5 +301,8 @@ describe.skipIf(!hasPython)("ai-room gate", { timeout: 30_000 }, () => {
     expect(edit(repo, path.join(worktree, "a.ts"))).toBe("allow");
     expect(edit(worktree, path.join(other, "a.ts"))).toBe("deny");
     expect(edit(worktree, path.join(repo, ".git", "hooks", "pre-push"))).toBe("deny");
+    const write = (content: string) =>
+      run("claude", "claude", { tool_name: "Write", tool_input: { content, file_path: path.join(repo, "a.ts") }, cwd: repo })?.hookSpecificOutput?.permissionDecision;
+    expect(write("/**\n * A doc comment, not a path.\n */")).toBe("allow");
   });
 });

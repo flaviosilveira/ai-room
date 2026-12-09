@@ -82,6 +82,10 @@ ADMIN_MERGE = re.compile(r"\bgh\s+pr\s+merge\b.*\s--admin\b")
 MAIN = re.compile(r"\b(main|master)\b")
 DESTRUCTIVE_PUSH = re.compile(r"\s(\+\S|:\S|--delete\b|-d\b|--mirror\b|--prune\b)")
 CHANGES_DIR = re.compile(r"^(cd|pushd|popd)(\s|$)")
+OUTPUT_TO_FILE = re.compile(r"[0-9&]?>>?\s*([^\s|;&<>()]+)")
+SECRET = re.compile(r"\b(A[KS]IA[0-9A-Z]{16})\b|((?:SECRET|PASSWORD|PASSWD|TOKEN|SESSION)[A-Z_]*[\"']?\s*[=:]\s*[\"']?)([^\s\"'\\]+)", re.I)
+PATH_KEY = re.compile(r"path|file|dir|target", re.I)
+CONTENT_KEY = re.compile(r"content|string|text|code", re.I)
 PUSH_OPTIONS_WITH_VALUE = {"-o", "--push-option", "--repo", "--receive-pack", "--exec"}
 
 
@@ -133,17 +137,27 @@ def allowed_here(command, cwd, policy):
     if not cwd:
         return False
     here = os.path.realpath(cwd)
-    rules = [(prefix, rule) for root, prefix, rule in policy["allowIn"] if inside(here, [root])]
-    if not rules:
-        return False
+    command = HARMLESS.sub(" ", command)
+    # Output saved to a scratch or local file is a log, not a hidden command.
+    for target in OUTPUT_TO_FILE.findall(command):
+        full = os.path.realpath(os.path.join(here, os.path.expanduser(target)))
+        if not inside(full, [here, *SCRATCH]):
+            return False
+    command = OUTPUT_TO_FILE.sub(" ", command)
     try:
-        segments = parts(HARMLESS.sub(" ", command))
+        segments = parts(command)
     except ValueError:
         return False
-    if HIDDEN.search(HARMLESS.sub(" ", command)):
+    if HIDDEN.search(command):
         return False
-    # allowIn trusts the folder the agent stands in; a cd in the same command leaves it.
+    # A leading `cd <folder>` moves the check to that folder; any other cd leaves it.
+    if segments and segments[0].split()[0] == "cd" and len(segments[0].split()) == 2:
+        here = os.path.realpath(os.path.join(here, os.path.expanduser(segments[0].split()[1])))
+        segments = segments[1:]
     if any(CHANGES_DIR.search(s) for s in segments):
+        return False
+    rules = [(prefix, rule) for root, prefix, rule in policy["allowIn"] if inside(here, [root])]
+    if not rules:
         return False
     risky = [s for s in segments if classify(s, policy) in ("ask", "deny") or critical(s, policy)]
 
@@ -232,7 +246,10 @@ def protected(text):
 
 def paths_in(args):
     found = []
-    for value in args.values() if isinstance(args, dict) else []:
+    for key, value in args.items() if isinstance(args, dict) else []:
+        # A file's content can start with "/**" or "//"; only keys naming a path are paths.
+        if not PATH_KEY.search(key) or CONTENT_KEY.search(key):
+            continue
         if isinstance(value, str) and (value.startswith("/") or value.startswith("~")):
             found.append(os.path.realpath(os.path.expanduser(value)))
     return found
@@ -261,8 +278,14 @@ def same_repository(path, cwd):
     return bool(repo) and not inside(path, [repo]) and git_common_dir(path) == repo
 
 
+def redact(text):
+    """The request is stored and shown in the console; keys and passwords stay out of it."""
+    return SECRET.sub(lambda m: "AKIA…" if m.group(1) else f"{m.group(2)}…", text)
+
+
 def ask_human(room, agent, action, reason, tier):
     """Files the request; True only if this exact action was already allowed by someone the tier allows."""
+    action = redact(action)
     body = json.dumps({"room": room, "agent": agent, "action": action, "reason": reason, "tier": tier}).encode()
     request = urllib.request.Request(f"{BASE_URL}/gate/request", data=body, headers={"Content-Type": "application/json"})
     with urllib.request.urlopen(request, timeout=3) as response:
