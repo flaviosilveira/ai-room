@@ -293,7 +293,7 @@ const PR_QUERY = `query($owner: String!, $name: String!, $number: Int!) {
       reviewThreads(first: 100) { nodes { isResolved path comments(first: 1) { nodes { author { login } body } } } }
       commits(last: 1) { nodes { commit { statusCheckRollup { contexts(first: 100) { nodes {
         __typename
-        ... on CheckRun { name status conclusion detailsUrl }
+        ... on CheckRun { name status conclusion detailsUrl startedAt }
         ... on StatusContext { context state targetUrl }
       } } } } } }
     }
@@ -306,6 +306,7 @@ interface GqlContext {
   status?: string;
   conclusion?: string | null;
   detailsUrl?: string;
+  startedAt?: string | null;
   context?: string;
   state?: string;
   targetUrl?: string | null;
@@ -338,8 +339,19 @@ export function threadExcerpt(path: string, author: string, body: string): strin
   return `${path} [${author}]: ${text.length > 160 ? `${text.slice(0, 157)}...` : text}`;
 }
 
+/** A rerun leaves the old run's checks on the commit; only the newest run of each check counts. */
+function latestPerCheck(contexts: GqlContext[]): GqlContext[] {
+  const latest = new Map<string, GqlContext>();
+  for (const c of contexts) {
+    const key = `${c.__typename}:${c.name ?? c.context}`;
+    const seen = latest.get(key);
+    if (!seen || (c.startedAt ?? "") > (seen.startedAt ?? "")) latest.set(key, c);
+  }
+  return [...latest.values()];
+}
+
 export function snapshotFromGraphql(pr: GqlPr): PrSnapshot {
-  const contexts = pr.commits.nodes[0]?.commit.statusCheckRollup?.contexts.nodes ?? [];
+  const contexts = latestPerCheck(pr.commits.nodes[0]?.commit.statusCheckRollup?.contexts.nodes ?? []);
   const failingChecks = contexts
     .filter((c) => FAILED.includes((c.conclusion ?? c.state ?? "").toUpperCase()))
     .map((c) => ({ name: c.name ?? c.context ?? "?", url: c.detailsUrl ?? c.targetUrl ?? "" }));

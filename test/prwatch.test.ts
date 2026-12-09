@@ -229,6 +229,30 @@ describe("pull request watches", () => {
     });
   });
 
+  it("counts only the newest run of each check", () => {
+    const snapshot = snapshotFromGraphql({
+      state: "OPEN",
+      reviewDecision: null,
+      mergeable: "MERGEABLE",
+      mergeStateStatus: "BLOCKED",
+      headRefOid: "abc",
+      isInMergeQueue: false,
+      author: { login: "me" },
+      reviews: { totalCount: 0 },
+      comments: { totalCount: 0 },
+      reviewThreads: { nodes: [] },
+      commits: {
+        nodes: [{ commit: { statusCheckRollup: { contexts: { nodes: [
+          { __typename: "CheckRun", name: "Lint", status: "COMPLETED", conclusion: "CANCELLED", startedAt: "2026-12-09T01:00:00Z" },
+          { __typename: "CheckRun", name: "Lint", status: "COMPLETED", conclusion: "SUCCESS", startedAt: "2026-12-09T01:05:00Z" },
+          { __typename: "CheckRun", name: "Build", status: "COMPLETED", conclusion: "SUCCESS", startedAt: "2026-12-09T01:00:00Z" },
+          { __typename: "CheckRun", name: "Build", status: "COMPLETED", conclusion: "FAILURE", startedAt: "2026-12-09T01:05:00Z" },
+        ] } } } }],
+      },
+    });
+    expect(snapshot).toMatchObject({ failing: ["Build"], pending: 0 });
+  });
+
   it("keeps watching through a failed fetch", async () => {
     watchPr(db, { room: "r", agent: "claude", repo: "o/r", number: 1 });
     await pollPrWatches(db, async () => { throw new Error("gh down"); }, () => {});
