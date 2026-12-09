@@ -5,8 +5,8 @@ import { roomLeads, roomSend } from "./store.js";
  * What an agent was stopped from doing, waiting for an answer. The gate hook
  * blocks the action and files it here with a tier it worked out itself:
  * `human` for production, secrets and anything that cannot be undone, `lead`
- * for what is merely unusual. The room's lead may answer a `lead` request; a
- * `human` one only the human answers, from the console. An allowed request is
+ * for what is merely unusual. The room's lead may answer a `lead` request, and
+ * a teammate the lead's own; a `human` one only the human answers, from the console. An allowed request is
  * spent by the one retry it was granted for.
  */
 export type ApprovalTier = "human" | "lead";
@@ -21,6 +21,17 @@ export interface Approval {
   status: "pending" | "allowed" | "denied" | "used";
   decidedBy: string | null;
   createdAt: number;
+}
+
+/** Who answers a `lead` request: another lead, or a teammate when the lead filed it. */
+function reviewerFor(db: Database.Database, room: string, agent: string): string | undefined {
+  const leads = roomLeads(db, room);
+  const otherLead = [...leads].find((name) => name !== agent);
+  if (otherLead || !leads.has(agent)) return otherLead;
+  const teammate = db
+    .prepare("SELECT agent FROM participants WHERE room = ? AND active = 1 AND agent NOT IN (?, 'human') ORDER BY joined_at LIMIT 1")
+    .get(room, agent) as { agent: string } | undefined;
+  return teammate?.agent;
 }
 
 const COLUMNS = "id, room, agent, action, reason, tier, status, decided_by as decidedBy, created_at as createdAt";
@@ -50,17 +61,19 @@ export function requestApproval(
         .run(params.room, params.agent, params.action, params.reason ?? null, tier, Date.now()).lastInsertRowid
     );
     const lead = [...roomLeads(db, params.room)].find((name) => name !== params.agent);
+    const reviewer = reviewerFor(db, params.room, params.agent);
+    const asLead = reviewer === lead ? "as the lead" : `as the lead's reviewer (${params.agent} leads this room)`;
     const what = `${params.action}${params.reason ? ` (${params.reason})` : ""}`;
     roomSend(db, {
       room: params.room,
       agent: params.agent,
       origin: "system",
-      ...(tier === "lead" && lead
+      ...(tier === "lead" && reviewer
         ? {
-            to: [lead],
+            to: [reviewer],
             message:
-              `${params.agent} asks #${id}: ${what}. ${lead}, as the lead you may answer it with room_allow ` +
-              `{room, agent: "${lead}", id: ${id}, allow, reason}: allow what is routine for the task, deny anything ` +
+              `${params.agent} asks #${id}: ${what}. ${reviewer}, ${asLead} you may answer it with room_allow ` +
+              `{room, agent: "${reviewer}", id: ${id}, allow, reason}: allow what is routine for the task, deny anything ` +
               `you would not do yourself, and leave it to the human when unsure.`,
           }
         : {
@@ -80,7 +93,8 @@ export function pendingApprovals(db: Database.Database, room: string): Approval[
 
 /**
  * An answer. The human answers anything open; the lead only `lead` requests,
- * never its own, and only while it is the lead. A denied request can still be
+ * never its own, and only while it is the lead; the lead's reviewer only the
+ * lead's own `lead` requests. A denied request can still be
  * allowed later; a used one is done.
  */
 export function decideApproval(
@@ -94,8 +108,9 @@ export function decideApproval(
   const approval = db.prepare(`SELECT ${COLUMNS} FROM approvals WHERE id = ? AND room = ?`).get(id, room) as Approval | undefined;
   if (!approval || !["pending", "denied"].includes(approval.status)) return { ok: false, error: `no open request #${id} in this room` };
   if (by !== "human") {
-    if (!roomLeads(db, room).has(by)) return { ok: false, error: `only the human or the room's lead answers requests; ${by} is not the lead` };
     if (approval.agent === by) return { ok: false, error: `#${id} is your own request; the human answers it` };
+    const reviewer = approval.tier === "lead" && reviewerFor(db, room, approval.agent) === by;
+    if (!roomLeads(db, room).has(by) && !reviewer) return { ok: false, error: `only the human or the room's lead answers requests; ${by} is not the lead` };
     if (approval.tier === "human") return { ok: false, error: `#${id} touches production, secrets or something that cannot be undone; only the human answers it` };
   }
   db.prepare("UPDATE approvals SET status = ?, decided_by = ?, decided_at = ? WHERE id = ?").run(allow ? "allowed" : "denied", by, Date.now(), id);

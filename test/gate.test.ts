@@ -222,6 +222,24 @@ describe.skipIf(!hasPython)("ai-room gate", { timeout: 30_000 }, () => {
     db.close();
     expect(edit()).toBe("allow");
 
+    const leadsOwn = path.join(os.homedir(), "Documents", "notes-ai-room-lead.md");
+    const leadRun = (command: string | null) =>
+      run("claude", "claude", command === null
+        ? { tool_name: "Write", tool_input: { file_path: leadsOwn }, cwd: dir }
+        : { tool_name: "Bash", tool_input: { command }, cwd: dir })?.hookSpecificOutput?.permissionDecision;
+    expect(leadRun(null)).toBe("deny");
+    const own = latest(`Write {"file_path": "${leadsOwn}"}`);
+    const db3 = openDb(dbPath);
+    expect(decideApproval(db3, "r", own.id, true, "claude").ok).toBe(false);
+    expect(decideApproval(db3, "r", own.id, true, "agy").ok).toBe(true);
+    db3.close();
+    expect(leadRun(null)).toBe("allow");
+    expect(leadRun("git push origin master")).toBe("deny");
+    const db5 = openDb(dbPath);
+    const leadsPush = pendingApprovals(db5, "r").filter((a) => a.agent === "claude" && a.action === "git push origin master").pop()!;
+    expect(decideApproval(db5, "r", leadsPush.id, true, "agy").ok).toBe(false);
+    db5.close();
+
     for (const serious of ["git push origin master", "git push -f origin feat/x", "az group create -n x -l eastus", "ssh web1 'rm -rf /var/app'"]) {
       expect(agy(serious)).toBe("deny");
       expect(latest(serious).tier).toBe("human");
@@ -278,10 +296,12 @@ describe.skipIf(!hasPython)("ai-room gate", { timeout: 30_000 }, () => {
   it("keeps keys and passwords out of a filed request", () => {
     const script = `import importlib.util,sys;s=importlib.util.spec_from_file_location("g",sys.argv[1]);g=importlib.util.module_from_spec(s);s.loader.exec_module(g);print(g.redact(sys.argv[2]))`;
     const redact = (text: string) => spawnSync("python3", ["-c", script, GATE, text], { encoding: "utf8" }).stdout.trim();
-    const out = redact('export AWS_ACCESS_KEY_ID="ASIAABCDEFGHIJKLMNOP" AWS_SECRET_ACCESS_KEY="ab/cd+ef" PGPASSWORD=hunter2 && git push');
-    for (const secret of ["ASIAABCDEFGHIJKLMNOP", "ab/cd+ef", "hunter2"]) expect(out).not.toContain(secret);
+    const out = redact('export AWS_ACCESS_KEY_ID="ASIAABCDEFGHIJKLMNOP" AWS_SECRET_ACCESS_KEY="ab/cd+ef" PGPASSWORD=hunter2pass && git push');
+    for (const secret of ["ASIAABCDEFGHIJKLMNOP", "ab/cd+ef", "hunter2pass"]) expect(out).not.toContain(secret);
     expect(out).toContain("git push");
     expect(redact("git push origin feat/token-refresh")).toBe("git push origin feat/token-refresh");
+    expect(redact('psql "postgresql://local:localpass@localhost:5432/db"')).not.toContain("localpass");
+    expect(redact("Token: see the docs; SECRET_MANAGER_ENV=stage")).toBe("Token: see the docs; SECRET_MANAGER_ENV=stage");
   });
 
   it("counts another worktree of the same repository as the workspace", () => {

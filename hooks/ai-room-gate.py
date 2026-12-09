@@ -83,7 +83,7 @@ MAIN = re.compile(r"\b(main|master)\b")
 DESTRUCTIVE_PUSH = re.compile(r"\s(\+\S|:\S|--delete\b|-d\b|--mirror\b|--prune\b)")
 CHANGES_DIR = re.compile(r"^(cd|pushd|popd)(\s|$)")
 OUTPUT_TO_FILE = re.compile(r"[0-9&]?>>?\s*([^\s|;&<>()]+)")
-SECRET = re.compile(r"\b(A[KS]IA[0-9A-Z]{16})\b|((?:SECRET|PASSWORD|PASSWD|TOKEN|SESSION)[A-Z_]*[\"']?\s*[=:]\s*[\"']?)([^\s\"'\\]+)", re.I)
+SECRET = re.compile(r"\b(A[KS]IA[0-9A-Z]{16})\b|(\b[A-Z0-9_]*(?:SECRET_ACCESS_KEY|SESSION_TOKEN|PASSWORD|PASSWD|TOKEN|API_KEY|SECRET)=[\"']?)([^\s\"'\\]{8,})|(://[^:/@\s]+:)([^@\s/]{4,})(?=@)")
 PATH_KEY = re.compile(r"path|file|dir|target", re.I)
 CONTENT_KEY = re.compile(r"content|string|text|code", re.I)
 PUSH_OPTIONS_WITH_VALUE = {"-o", "--push-option", "--repo", "--receive-pack", "--exec"}
@@ -280,7 +280,7 @@ def same_repository(path, cwd):
 
 def redact(text):
     """The request is stored and shown in the console; keys and passwords stay out of it."""
-    return SECRET.sub(lambda m: "AKIA…" if m.group(1) else f"{m.group(2)}…", text)
+    return SECRET.sub(lambda m: "AKIA…" if m.group(1) else f"{m.group(2) or m.group(4)}…", text)
 
 
 def ask_human(room, agent, action, reason, tier):
@@ -441,7 +441,7 @@ def log(line):
     try:
         os.makedirs(os.path.dirname(LOG_PATH), exist_ok=True)
         with open(LOG_PATH, "a") as handle:
-            handle.write(f"{time.strftime('%F %T')} {line}\n")
+            handle.write(f"{time.strftime('%F %T')} {redact(line)}\n")
     except OSError:
         pass
 

@@ -6,3 +6,4 @@ dist/
 *.sqlite-journal
 *.sqlite-wal
 *.sqlite-shm
+__pycache__/

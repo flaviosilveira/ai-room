@@ -433,7 +433,7 @@ export function createAiRoomServer(
     "room_allow",
     {
       description:
-        "Lead only. Answer a teammate's request that the gate stopped and filed for the lead (the room message says \"asks #n\"). " +
+        "Lead, or the teammate the room names as the lead's reviewer. Answer a request the gate stopped and filed for you (the room message says \"asks #n\"). " +
         "Allow what is routine for the task; deny what you would not do yourself; leave it unanswered for the human when unsure. " +
         "Requests that touch production, secrets or cannot be undone are the human's alone and are refused here.",
       inputSchema: {
