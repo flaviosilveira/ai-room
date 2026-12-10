@@ -222,6 +222,17 @@ describe("ai-room store", () => {
     expect(roomWho(db, { room: "r" })[0]).toMatchObject({ status: "done", active: false });
   });
 
+  it("keeps an agent with an open pull request from calling itself done", async () => {
+    const { watchPr, unwatchPr } = await import("../src/prwatch.js");
+    const db = openDb(":memory:");
+    roomJoin(db, { room: "r", agent: "claude" });
+    watchPr(db, { room: "r", agent: "claude", repo: "o/r", number: 7 });
+    expect(() => roomSetStatus(db, { room: "r", agent: "claude", status: "done" })).toThrow(/o\/r#7/);
+    unwatchPr(db, { room: "r", repo: "o/r", number: 7 });
+    expect(roomSetStatus(db, { room: "r", agent: "claude", status: "done" })).toMatchObject({ status: "done" });
+    db.close();
+  });
+
   it("migrates a v0.0.1 database without losing data", () => {
     const dbPath = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "ai-room-migration-")), "db.sqlite");
     const legacy = new Database(dbPath);

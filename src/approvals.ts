@@ -1,5 +1,5 @@
 import type Database from "better-sqlite3";
-import { roomLeads, roomSend } from "./store.js";
+import { roomCharter, roomLeads, roomSend } from "./store.js";
 
 /**
  * What an agent was stopped from doing, waiting for an answer. The gate hook
@@ -55,6 +55,15 @@ export function requestApproval(
     if (previous?.status === "denied") return { status: "denied" as const, id: previous.id };
     if (previous?.status === "pending" && previous.tier === tier) return { status: "pending" as const, id: previous.id };
     if (previous) db.prepare("UPDATE approvals SET status = 'used' WHERE id = ?").run(previous.id);
+
+    // The human approved the plan; what a lead could allow goes through on its own.
+    if (tier === "lead" && roomCharter(db, params.room)?.mandate) {
+      const id = Number(
+        db.prepare("INSERT INTO approvals (room, agent, action, reason, tier, status, decided_by, created_at, decided_at) VALUES (?, ?, ?, ?, ?, 'used', 'mandate', ?, ?)")
+          .run(params.room, params.agent, params.action, params.reason ?? null, tier, Date.now(), Date.now()).lastInsertRowid
+      );
+      return { status: "allowed" as const, id };
+    }
 
     const id = Number(
       db.prepare("INSERT INTO approvals (room, agent, action, reason, tier, created_at) VALUES (?, ?, ?, ?, ?, ?)")

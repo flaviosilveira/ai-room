@@ -250,6 +250,26 @@ describe.skipIf(!hasPython)("ai-room gate", { timeout: 30_000 }, () => {
     expect(refused.ok).toBe(false);
   });
 
+  it("hands the lead a lease push to a working branch, and lets a room under mandate go ahead", async () => {
+    const lease = "git push --force-with-lease origin feat/mandate";
+    expect(agy(lease)).toBe("deny");
+    expect(latest(lease).tier).toBe("lead");
+    expect(agy("git push --force-with-lease origin main")).toBe("deny");
+    expect(latest("git push --force-with-lease origin main").tier).toBe("human");
+
+    const { setRoomMandate } = await import("../src/store.js");
+    const db = openDb(dbPath);
+    setRoomMandate(db, "r", true);
+    db.close();
+    const outside = path.join(os.homedir(), "Documents", "notes-ai-room-mandate.md");
+    expect(run("agy", "agy", { toolCall: { name: "write_to_file", args: { TargetFile: outside } }, workspacePaths: [dir] })?.decision).toBe("allow");
+    expect(agy("git push --force-with-lease origin feat/mandate-2")).toBe("allow");
+    expect(agy("git push origin master")).toBe("deny");
+    const db2 = openDb(dbPath);
+    setRoomMandate(db2, "r", false);
+    db2.close();
+  });
+
   it("ignores a lead's approval of a request an agent filed as the lead's when the gate calls it the human's", async () => {
     const action = "git push origin main --tags";
     const filed = await fetch(`http://127.0.0.1:${server.port}/gate/request`, {

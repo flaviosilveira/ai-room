@@ -170,6 +170,8 @@ export interface RoomCharter {
   cwd: string | null;
   /** The knowledge base this room reads and adds to, by project name. */
   knowledge: string | null;
+  /** Set by the human only: the plan is approved, so the room carries it to the end without asking for what is routine. */
+  mandate: boolean;
   createdAt: number;
   updatedAt: number;
 }

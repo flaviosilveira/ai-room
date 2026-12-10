@@ -13,6 +13,7 @@ import {
   roomHistory,
   mentionedAgents,
   openQuestions,
+  expireQuestions,
   roomCharter,
   roomSend,
   roomWho,
@@ -146,6 +147,18 @@ export function createHttpApp(
     }
   }, 10 * 60 * 1000);
   orphanTimer.unref();
+
+  const questionTimer = setInterval(() => {
+    try {
+      for (const room of expireQuestions(db)) {
+        waitRegistry.notify(room);
+        wakeService.wakeRoom(db, room);
+      }
+    } catch {
+      /* retried on the next tick */
+    }
+  }, 60_000);
+  questionTimer.unref();
 
   let polling = false;
   let viewer = "";

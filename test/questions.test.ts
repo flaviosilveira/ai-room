@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { openDb } from "../src/db/index.js";
-import { openQuestions, roomJoin, roomSend } from "../src/store.js";
+import { expireQuestions, openQuestions, roomHistory, roomJoin, roomSend } from "../src/store.js";
 import { tmuxConfig } from "../src/session.js";
 
 describe("questions for the human", () => {
@@ -70,6 +70,21 @@ describe("questions for the human", () => {
     const config = tmuxConfig("ai-room", null, "x");
     expect(config).toContain(`bind-key a run-shell -b "ai-room _ask-open '#{session_name}' '#{client_name}'"`);
     expect(config).not.toMatch(/bind-key C-a /);
+  });
+});
+
+describe("a question with its own deadline", () => {
+  it("closes when the deadline passes and tells the asker to go ahead", () => {
+    const db = openDb(":memory:");
+    roomJoin(db, { room: "r", agent: "human" });
+    roomJoin(db, { room: "r", agent: "claude", role: "lead" });
+    roomSend(db, { room: "r", agent: "claude", message: "[FOR YOU #1] Rename the column? Recommendation: yes. If no answer in 2h, I go with it.", to: ["human"] });
+    roomSend(db, { room: "r", agent: "claude", message: "[FOR YOU #2] Drop the old table?", to: ["human"] });
+    expect(expireQuestions(db, Date.now() + 3_600_000)).toEqual([]);
+    expect(expireQuestions(db, Date.now() + 3 * 3_600_000)).toEqual(["r"]);
+    expect(openQuestions(db, "r").map((q) => q.n)).toEqual([2]);
+    expect(roomHistory(db, { room: "r" }).at(-1)).toMatchObject({ agent: "ai-room", content: expect.stringContaining("[CLOSED #1]") });
+    db.close();
   });
 });
 

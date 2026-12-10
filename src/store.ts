@@ -953,6 +953,38 @@ const QUESTION_TTL_MS = 24 * 3_600_000;
 
 const numbers = (text: string, pattern: RegExp) => [...text.matchAll(pattern)].map((match) => Number(match[1]));
 
+const DEADLINE = /if no answer (?:in|within) (\d+)\s*(m|min|minutes?|h|hours?)\b/i;
+
+/**
+ * A question that names its own deadline ("If no answer in 2h, I go with it")
+ * closes when it passes, and the asker is woken to go ahead with its
+ * recommendation. Returns the rooms it wrote to.
+ */
+export function expireQuestions(db: Database.Database, now = Date.now()): string[] {
+  const rooms = db
+    .prepare("SELECT DISTINCT room FROM messages WHERE created_at > ? AND content LIKE '%[FOR YOU #%'")
+    .all(now - QUESTION_TTL_MS) as { room: string }[];
+  const askedAt = db.prepare("SELECT created_at FROM messages WHERE id = ?");
+  const touched: string[] = [];
+  for (const { room } of rooms) {
+    for (const question of openQuestions(db, room, now)) {
+      const deadline = question.text.match(DEADLINE);
+      if (!deadline) continue;
+      const window = Number(deadline[1]) * (deadline[2].toLowerCase().startsWith("h") ? 3_600_000 : 60_000);
+      const { created_at } = askedAt.get(question.messageId) as { created_at: number };
+      if (now < created_at + window) continue;
+      roomSend(db, {
+        room,
+        agent: "ai-room",
+        message: `[CLOSED #${question.n}] No answer from the human in ${deadline[1]}${deadline[2]}: go ahead with your recommendation and say so in the room.`,
+        to: [question.agent],
+      });
+      touched.push(room);
+    }
+  }
+  return touched;
+}
+
 /**
  * The lead's [FOR YOU #n] questions the human has not answered yet. Every "#n"
  * in a human message answers n; a plain message answers the question when it
@@ -1108,6 +1140,17 @@ export function roomSetStatus(
     throw new Error(`Agent "${params.agent}" has not joined room "${params.room}".`);
   }
 
+  if (params.status === "done") {
+    const open = db
+      .prepare("SELECT repo, number FROM pr_watches WHERE room = ? AND agent = ?")
+      .all(params.room, params.agent) as { repo: string; number: number }[];
+    if (open.length) {
+      throw new Error(
+        `Not done: ${open.map((w) => `${w.repo}#${w.number}`).join(", ")} is still open. Go idle with room_idle; ai-room wakes you on its next change, and the watch ends when it merges or closes.`
+      );
+    }
+  }
+
   const now = Date.now();
   // The wake target says HOW this session can be reached; the status says
   // WHETHER waking it is useful. Dropping the target on every status change
@@ -1170,6 +1213,7 @@ interface CharterRow {
   proposal: string | null;
   cwd: string | null;
   knowledge: string | null;
+  mandate: number;
   createdAt: number;
   updatedAt: number;
 }
@@ -1198,7 +1242,7 @@ export function roomCharter(
   const row = db
     .prepare(
       `SELECT room, brief, conventions, convention_preset as conventionPreset,
-              tools, roster, proposal, cwd, knowledge, created_at as createdAt, updated_at as updatedAt
+              tools, roster, proposal, cwd, knowledge, mandate, created_at as createdAt, updated_at as updatedAt
        FROM room_profiles WHERE room = ?`
     )
     .get(room) as CharterRow | undefined;
@@ -1209,7 +1253,18 @@ export function roomCharter(
     tools: parseJson<ToolDeclaration[]>(row.tools, []),
     roster: parseJson<RosterEntry[]>(row.roster, []),
     proposal: parseJson<Proposal | null>(row.proposal, null),
+    mandate: row.mandate === 1,
   };
+}
+
+/** Only the human sets it, from the console: an agent cannot hand itself a mandate. */
+export function setRoomMandate(db: Database.Database, room: string, on: boolean): void {
+  ensureRoom(db, room, false, "No such room.");
+  const now = Date.now();
+  db.prepare(
+    `INSERT INTO room_profiles (room, mandate, created_at, updated_at) VALUES (?, ?, ?, ?)
+     ON CONFLICT(room) DO UPDATE SET mandate = excluded.mandate, updated_at = excluded.updated_at`
+  ).run(room, on ? 1 : 0, now, now);
 }
 
 /**

@@ -181,6 +181,16 @@ def re_prefix(prefix):
     return re.compile(rf"^(rtk\s+)?{body}(\s|$)")
 
 
+# Git that only rewrites a working branch: the lead answers it, and a room
+# under the human's mandate goes ahead. A lease push to main stays the human's.
+ROUTINE = ["git push --force-with-lease*", "git push * --force-with-lease*", "git reset --hard", "git clean"]
+
+
+def routine(command, cwd, policy):
+    rules = [("/", prefix, re_prefix(prefix)) for prefix in ROUTINE]
+    return bool(command) and allowed_here(command, cwd, {**policy, "allowIn": rules})
+
+
 def parts(command):
     lexer = shlex.shlex(command, posix=True, punctuation_chars=";&|")
     lexer.whitespace_split = True
@@ -440,6 +450,8 @@ def decide(harness, payload, room, agent):
     else:
         return "allow", "free: not on the lists"
 
+    if tier == "human" and routine(command, cwd, policy):
+        reason, tier = "git that rewrites a working branch", "lead"
     allowed, answer = ask_human(room, agent, subject[:500] + input_shown(command, cwd), reason, tier)
     if allowed:
         if harness == "claude":

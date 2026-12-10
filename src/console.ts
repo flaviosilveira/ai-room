@@ -200,6 +200,7 @@ ${C.bold}Commands${C.reset}
   ${C.bold}/approve${C.reset}           apply the lead's proposed change to the team and launch who joins
   ${C.bold}/allow [n…|all]${C.reset}    list what agents were stopped from doing; allow those requests once
   ${C.bold}/deny <n…|all>${C.reset}     refuse them
+  ${C.bold}/mandate [on|off]${C.reset}   the plan is approved: the room goes to the end, asking only for production, secrets and pushes to main
   ${C.bold}/skills [filter]${C.reset}    project, user and plugin skills (Tab completes after /)
   ${C.bold}/<skill> @agent text${C.reset}  ask an agent to run a skill (no @: ask the room)
   ${C.bold}/detach${C.reset}            detach from the workspace (agents and room keep running)
@@ -225,7 +226,7 @@ alone; start it with @codex (or @codex @agy) for someone else, @all for everyone
  * what leaves the console is one message with its line breaks intact.
  */
 export const CONSOLE_COMMANDS = [
-  "attach", "agents", "all", "who", "panes", "hide", "show", "remove", "add", "approve", "allow", "deny", "skills", "reload",
+  "attach", "agents", "all", "who", "panes", "hide", "show", "remove", "add", "approve", "allow", "deny", "mandate", "skills", "reload",
   "detach", "close", "paste", "file", "open", "clear", "usage", "kb", "help", "quit",
 ];
 
@@ -1055,6 +1056,30 @@ export async function runConsole(
               const result = cast.approvePlan(db, room);
               emit(rl, result.ok ? `${C.dim}${result.detail}${C.reset}` : `${C.warn}${result.detail}${C.reset}`);
               if (result.ok) wakeRoom();
+            } finally {
+              db.close();
+            }
+          });
+          break;
+        case "mandate":
+          void Promise.all([import("./store.js"), import("./db/index.js")]).then(([store, dbModule]) => {
+            const db = dbModule.openDb();
+            try {
+              const on = rest[0]?.toLowerCase();
+              if (on === "on" || on === "off") {
+                store.setRoomMandate(db, room, on === "on");
+                store.roomSend(db, {
+                  room,
+                  agent: "human",
+                  origin: "human",
+                  message: on === "on"
+                    ? "[MANDATE ON] The plan is approved: carry it to the end without asking me. Only production changes, secrets and pushes to main still wait for me; for anything else decide, note it as [DECISION], and keep going."
+                    : "[MANDATE OFF] Ask me again before what is not routine.",
+                });
+                wakeRoom();
+              }
+              const current = store.roomCharter(db, room)?.mandate ?? false;
+              emit(rl, `${C.dim}mandate ${current ? "on" : "off"}${on ? "" : " · /mandate on|off"}${C.reset}`);
             } finally {
               db.close();
             }
