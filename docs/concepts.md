@@ -270,6 +270,12 @@ Defaults for new rooms live in `~/.ai-room/config.json` (`AI_ROOM_CONFIG` to mov
 
 They fill only what a **new** room was not given; flags always win, an existing room keeps its charter, and `--no-defaults` skips them. `invite` is accepted too.
 
+`env` gives agents started under a folder that folder's variables; the deepest matching folder wins. One use is signing Claude in with another account for one company's repositories:
+
+```json
+{ "env": { "~/dev/acme": { "CLAUDE_CONFIG_DIR": "~/.claude-acme" } } }
+```
+
 Known presets: `graphify`, [`grill-me` and `grill-with-docs`](https://github.com/mattpocock/skills), [`rtk`](https://github.com/rtk-ai/rtk) and [`ponytail`](https://github.com/DietrichGebert/ponytail). `ai-room open` says which declared tools this machine lacks and how to install them; the room opens anyway.
 
 ## Typical Workflow

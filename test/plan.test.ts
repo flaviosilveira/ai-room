@@ -19,7 +19,7 @@ import { agentsToLaunch, charterPatch, parseOpenFlags } from "../src/open.js";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { agentCommand, agentEnv } from "../src/invite.js";
+import { agentCommand, agentEnv, folderEnv } from "../src/invite.js";
 
 const wake = (n: number) => ({ kind: "codex-queue" as const, id: `00000000-1111-2222-3333-44444444444${n}` });
 
@@ -144,5 +144,17 @@ describe("the lead's plan", () => {
     expect(agentCommand("r", "agy", undefined, { model: "gemini-3.8-flash-medium" })?.slice(0, 3)).toEqual(["agy", "--model", "gemini-3.8-flash-medium"]);
     expect(parseOpenFlags(["--effort", "codex=medium,agy=xhigh"]).efforts.get("agy")).toBe("max");
     expect(() => parseOpenFlags(["--effort", "codex=huge"])).toThrow(/one of/);
+  });
+});
+
+describe("variables by folder", () => {
+  it("gives agents under a folder that folder's variables, the deepest folder first", () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "airoom-env-"));
+    const config = path.join(dir, "config.json");
+    fs.writeFileSync(config, JSON.stringify({ env: { [dir]: { CLAUDE_CONFIG_DIR: "~/.claude-a" }, [path.join(dir, "b")]: { CLAUDE_CONFIG_DIR: "/x/b" } } }));
+    expect(folderEnv(path.join(dir, "repo"), config)).toEqual({ CLAUDE_CONFIG_DIR: path.join(os.homedir(), ".claude-a") });
+    expect(folderEnv(path.join(dir, "b", "repo"), config)).toEqual({ CLAUDE_CONFIG_DIR: "/x/b" });
+    expect(folderEnv(os.homedir(), config)).toEqual({});
+    fs.rmSync(dir, { recursive: true });
   });
 });

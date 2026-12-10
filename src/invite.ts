@@ -185,12 +185,34 @@ export function joinPrompt(room: string, agent: string, harness = harnessFor(age
   ].join(" ");
 }
 
+/**
+ * Variables for agents started under a folder, from config.json's `env`:
+ * `{"env": {"~/dev/acme": {"CLAUDE_CONFIG_DIR": "~/.claude-acme"}}}` signs
+ * Claude in with another account there. The deepest matching folder wins.
+ */
+export function folderEnv(cwd: string, file = process.env.AI_ROOM_CONFIG || path.join(os.homedir(), ".ai-room", "config.json")): Record<string, string> {
+  const expand = (value: string) => (value.startsWith("~/") ? path.join(os.homedir(), value.slice(2)) : value);
+  try {
+    const byFolder = (JSON.parse(fs.readFileSync(file, "utf8")) as { env?: Record<string, Record<string, string>> }).env ?? {};
+    const here = path.resolve(cwd);
+    const match = Object.keys(byFolder)
+      .map((folder) => ({ folder, full: path.resolve(expand(folder)) }))
+      .filter(({ full }) => here === full || here.startsWith(full + path.sep))
+      .sort((a, b) => b.full.length - a.full.length)[0];
+    if (!match) return {};
+    return Object.fromEntries(Object.entries(byFolder[match.folder]).filter(([, v]) => typeof v === "string").map(([k, v]) => [k, expand(v)]));
+  } catch {
+    return {};
+  }
+}
+
 export function agentEnv(
   room: string,
   agent: string,
-  harness = harnessFor(agent)
+  harness = harnessFor(agent),
+  cwd?: string
 ): Record<string, string> {
-  const env: Record<string, string> = { AI_ROOM_ROOM: room, AI_ROOM_AGENT: agent, AI_ROOM_HARNESS: harness };
+  const env: Record<string, string> = { ...(cwd ? folderEnv(cwd) : {}), AI_ROOM_ROOM: room, AI_ROOM_AGENT: agent, AI_ROOM_HARNESS: harness };
   // Tells the gate it is the harness's only check, so it decides everything instead of deferring.
   if (gateInstalled(harness)) env.AI_ROOM_SKIP_PROMPTS = "1";
   return env;
@@ -461,7 +483,7 @@ export function invite(
   }
 
   try {
-    const started = startSession(driver, session, cwd, argv, { ...agentEnv(room, agent), ...options.profile?.env });
+    const started = startSession(driver, session, cwd, argv, { ...agentEnv(room, agent, undefined, cwd), ...options.profile?.env });
     return {
       agent,
       command,
@@ -491,7 +513,7 @@ function headless(
       cwd,
       detached: true,
       stdio: ["ignore", out, out],
-      env: { ...process.env, ...agentEnv(room, agent) },
+      env: { ...process.env, ...agentEnv(room, agent, undefined, cwd) },
     });
     child.unref();
     return { agent, command, status: "launched", mode: "headless", logPath };
@@ -546,7 +568,7 @@ export function planWorkspace(
       continue;
     }
     argv[0] = runnableBin(argv[0], options.cwd ?? process.cwd());
-    panes.push({ title: agent, command: argv, env: { ...agentEnv(room, agent), ...profile.env } });
+    panes.push({ title: agent, command: argv, env: { ...agentEnv(room, agent, undefined, options.cwd ?? process.cwd()), ...profile.env } });
     launched.push(agent);
     const session = profile.resume ?? profile.sessionId;
     if (session) sessions[agent] = session;
