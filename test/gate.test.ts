@@ -327,8 +327,9 @@ describe.skipIf(!hasPython)("ai-room gate", { timeout: 30_000 }, () => {
   it("keeps keys and passwords out of a filed request", () => {
     const script = `import importlib.util,sys;s=importlib.util.spec_from_file_location("g",sys.argv[1]);g=importlib.util.module_from_spec(s);s.loader.exec_module(g);print(g.redact(sys.argv[2]))`;
     const redact = (text: string) => spawnSync("python3", ["-c", script, GATE, text], { encoding: "utf8" }).stdout.trim();
-    const out = redact('export AWS_ACCESS_KEY_ID="ASIAABCDEFGHIJKLMNOP" AWS_SECRET_ACCESS_KEY="ab/cd+ef" PGPASSWORD=hunter2pass && git push');
-    for (const secret of ["ASIAABCDEFGHIJKLMNOP", "ab/cd+ef", "hunter2pass"]) expect(out).not.toContain(secret);
+    const fakeKeyId = "ASIA" + "X".repeat(16);
+    const out = redact(`export AWS_ACCESS_KEY_ID="${fakeKeyId}" AWS_SECRET_ACCESS_KEY="ab/cd+ef" PGPASSWORD=hunter2pass && git push`);
+    for (const secret of [fakeKeyId, "ab/cd+ef", "hunter2pass"]) expect(out).not.toContain(secret);
     expect(out).toContain("git push");
     expect(redact("git push origin feat/token-refresh")).toBe("git push origin feat/token-refresh");
     expect(redact('psql "postgresql://local:localpass@localhost:5432/db"')).not.toContain("localpass");
