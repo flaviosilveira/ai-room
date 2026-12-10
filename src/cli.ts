@@ -806,7 +806,7 @@ async function askQuestions(session: string): Promise<void> {
   if (!room) return;
   const base = `http://127.0.0.1:${port()}`;
   const later = new Set<number>();
-  const { Composer, draftAttachments, mentionedFiles, answerApprovals } = await import("./console.js");
+  const { Composer, draftAttachments, mentionedFiles, linksIn, answerApprovals } = await import("./console.js");
   const { createPasteStream, DISABLE_BRACKETED_PASTE } = await import("./paste.js");
   const composer = new Composer();
   const pasteStream = process.stdin.isTTY ? createPasteStream({ backspaceWidth: (): number => composer.backspaceWidth(rl.line.slice(0, rl.cursor)) }) : null;
@@ -834,17 +834,28 @@ async function askQuestions(session: string): Promise<void> {
       console.clear();
       const earlier = next.context?.length ? `${next.agent} said before:\n\n${next.context.join("\n\n")}\n\n${"─".repeat(40)}\n\n` : "";
       const shown = `${earlier}${next.agent} asks${questions.length > 1 ? ` (${questions.length} open)` : ""}:\n\n${next.text}\n`;
-      const files = mentionedFiles([...(next.context ?? []), next.text].join("\n"), process.cwd());
-      const listed = files.map((file, i) => `/open ${i + 1}  ${path.relative(process.cwd(), file) || file}`).join("\n");
-      showQuestion(listed ? `${shown}\n${listed}\n` : shown);
-      const prompt = `#${next.n} (Enter: later, /allow, /deny, /copy, /open, Ctrl+V: image) > `;
+      const all = [...(next.context ?? []), next.text].join("\n");
+      const files = mentionedFiles(all, process.cwd());
+      const links = linksIn(all);
+      const actions = [
+        "/copy      the message",
+        ...links.map((link, i) => `/copy ${i + 1}    ${link}`),
+        ...files.map((file, i) => `/open ${i + 1}    ${path.relative(process.cwd(), file) || file}`),
+        "Enter      later",
+      ].join("\n");
+      showQuestion(`${shown}\n${actions}\n`);
+      const prompt = `#${next.n} > `;
       let answer = composer.takeAll((await rl.question(prompt)).trim());
       for (;;) {
         const [command, ...args] = answer.attachmentIds.length ? [] : answer.message.split(/\s+/);
         let note = "";
         if (command === "/copy") {
-          copyToClipboard(shown);
-          note = "copied. ";
+          const link = args[0] ? links[Number(args[0]) - 1] : undefined;
+          if (args[0] && !link) note = `no link ${args[0]}. `;
+          else {
+            copyToClipboard(link ?? next.text.replace(/^\[FOR YOU #\d+\]\s*/, ""));
+            note = "copied. ";
+          }
         }
         // A popup has no copy mode; in Vim the mouse selects and y copies. :q comes back here.
         else if (command === "/open") editInPopup(args[0] ? files[Number(args[0]) - 1] : null, shown, pasteStream);

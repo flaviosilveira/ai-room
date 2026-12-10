@@ -88,3 +88,11 @@ describe("files a message mentions", () => {
     fs.rmSync(root, { recursive: true });
   });
 });
+
+describe("links a message mentions", () => {
+  it("lists each link once, without the punctuation around it", async () => {
+    const { linksIn } = await import("../src/console.js");
+    const text = "PR (https://github.com/o/r/pull/12), CI at https://github.com/o/r/actions/runs/9. Again https://github.com/o/r/pull/12.";
+    expect(linksIn(text)).toEqual(["https://github.com/o/r/pull/12", "https://github.com/o/r/actions/runs/9"]);
+  });
+});

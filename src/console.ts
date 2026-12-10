@@ -391,6 +391,12 @@ export function draftAttachments(
   return { attachFile, attachClipboard };
 }
 
+/** Each link once, in order, without the punctuation a sentence wraps it in. */
+export function linksIn(text: string): string[] {
+  const found = (text.match(/https?:\/\/[^\s<>"'`]+/g) ?? []).map((link) => link.replace(/[.,;:!?)\]]+$/, ""));
+  return [...new Set(found)];
+}
+
 /** Files a message names that exist, relative to the room's directory: what /open offers. */
 export function mentionedFiles(text: string, cwd: string, home = os.homedir()): string[] {
   const found = new Set<string>();
