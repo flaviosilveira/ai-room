@@ -282,6 +282,12 @@ export function createWebApp(
   });
 
   app.get("/", (_req, res) => res.type("html").send(page()));
+  app.get("/telemetry", (_req, res) => res.type("html").send(TELEMETRY_PAGE));
+  app.get("/api/telemetry", async (req, res) => {
+    const { telemetry } = await import("./telemetry.js");
+    const days = Math.min(90, Math.max(1, Number(req.query.days) || 7));
+    res.json({ ok: true, days, ...telemetry(db, days * 86_400_000) });
+  });
 
   app.get("/api/rooms", (_req, res) => res.json({ ok: true, rooms: roomSummaries(db, live) }));
 
@@ -656,3 +662,49 @@ export function stopTunnel(): boolean {
   process.kill(running.pid, "SIGTERM");
   return true;
 }
+
+const TELEMETRY_PAGE = `<!doctype html><meta charset="utf-8"><title>ai-room telemetry</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+body{font:14px system-ui,sans-serif;margin:24px;color:#222;background:#fafafa}
+h1{font-size:18px;margin:0 0 4px}.sub{color:#777;margin-bottom:16px}
+.tiles{display:flex;flex-wrap:wrap;gap:12px;margin-bottom:20px}
+.tile{background:#fff;border:1px solid #e3e3e3;border-radius:8px;padding:10px 14px;min-width:120px}
+.tile b{display:block;font-size:22px}.tile span{color:#777;font-size:12px}
+table{border-collapse:collapse;background:#fff;margin-bottom:20px;width:100%}
+th,td{border-bottom:1px solid #eee;padding:6px 10px;text-align:left}th{color:#777;font-weight:500}
+td.n{text-align:right;font-variant-numeric:tabular-nums}.warn{color:#b45309}
+@media (prefers-color-scheme:dark){body{background:#161616;color:#ddd}.tile,table{background:#1f1f1f;border-color:#333}th,td{border-color:#2a2a2a}}
+</style>
+<h1>ai-room telemetry</h1><div class="sub" id="sub">loading…</div>
+<div class="tiles" id="tiles"></div>
+<h2>Pull requests open over a day</h2><table id="stuck"></table>
+<h2>Rooms</h2><table id="rooms"></table>
+<h2>Agents</h2><table id="agents"></table>
+<script>
+const days = new URLSearchParams(location.search).get("days") || "7";
+const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"})[c]);
+const dur = (h) => h == null ? "–" : h < 1 ? Math.round(h * 60) + "m" : Math.round(h) + "h";
+const table = (id, head, rows) => document.getElementById(id).innerHTML =
+  "<tr>" + head.map((h) => "<th>" + h + "</th>").join("") + "</tr>" +
+  (rows.length ? rows.map((r) => "<tr>" + r.map((c, i) => "<td" + (i ? ' class="n"' : "") + ">" + c + "</td>").join("") + "</tr>").join("") : '<tr><td colspan="' + head.length + '">none</td></tr>');
+async function refresh() {
+  const r = await fetch("/api/telemetry?days=" + days);
+  if (!r.ok) { document.getElementById("sub").textContent = "sign in at / first"; return; }
+  const t = await r.json();
+  document.getElementById("sub").textContent = "last " + t.days + " day(s) · updated " + new Date().toLocaleTimeString();
+  const tiles = [
+    [t.rooms.length, "active rooms"], [t.prs.open, "PRs open"], [t.prs.merged, "PRs merged"],
+    [dur(t.prs.medianHoursToMerge), "median to merge"], [t.prs.ciRed, "red CI runs"],
+    [t.approvals.byHuman, "approvals by you"], [dur(t.approvals.medianHumanWaitMinutes == null ? null : t.approvals.medianHumanWaitMinutes / 60), "median wait for you"],
+    [t.approvals.byLead + t.approvals.byMandate, "approvals without you"], [t.approvals.waiting, "approvals waiting"],
+    [t.questions.asked, "questions asked"], [t.questions.closedByDeadline, "went ahead on deadline"],
+  ];
+  document.getElementById("tiles").innerHTML = tiles.map(([v, l]) => '<div class="tile"><b>' + esc(v) + "</b><span>" + l + "</span></div>").join("");
+  table("stuck", ["PR", "room", "open for"], t.prs.stuck.map((s) => [esc(s.pr), esc(s.room), '<span class="warn">' + dur(s.hours) + "</span>"]));
+  table("rooms", ["room", "messages", "PRs open", "merged", "red CI", "approvals waiting", "questions"],
+    t.rooms.map((r) => [esc(r.room), r.messages, r.prsOpen, r.prsMerged, r.ciRed, r.approvalsWaiting ? '<span class="warn">' + r.approvalsWaiting + "</span>" : 0, r.questionsAsked]));
+  table("agents", ["agent", "messages", "approvals asked"], t.agents.map((a) => [esc(a.agent), a.messages, a.approvalsAsked]));
+}
+refresh(); setInterval(refresh, 5000);
+</script>`;

@@ -1,4 +1,4 @@
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -1101,6 +1101,22 @@ switch (cmd) {
     console.log(renderUsage(roomUsage({ room, days })));
     break;
   }
+  case "telemetry": {
+    const { renderTelemetry, telemetry } = await import("./telemetry.js");
+    const daysAt = process.argv.indexOf("--days");
+    const days = daysAt > 0 ? Number(process.argv[daysAt + 1]) || 7 : 7;
+    if (process.argv.includes("--print")) {
+      console.log(`last ${days} day(s)\n`);
+      console.log(renderTelemetry(telemetry(openDb(), days * 86_400_000)));
+      break;
+    }
+    const { WEB_PORT } = await import("./web.js");
+    const url = `http://127.0.0.1:${WEB_PORT}/telemetry?days=${days}`;
+    console.log(`live: ${url}  (ai-room telemetry --print for text)`);
+    const opener = process.platform === "darwin" ? "open" : process.platform === "win32" ? "explorer" : "xdg-open";
+    if (onPath(opener)) spawn(opener, [url], { stdio: "ignore", detached: true }).unref();
+    break;
+  }
   case "web": {
     const { startTunnel, stopTunnel, tunnelStatus, webToken, webTokenPath, WEB_PORT } = await import("./web.js");
     if (process.argv.includes("--stop")) {
@@ -1163,7 +1179,7 @@ switch (cmd) {
       break;
     }
     console.error(
-      "usage: ai-room <serve|setup|gate [install|uninstall|status]|usage [room] [--days N]|web [--tunnel|--stop|--rotate]|doctor [--json]|service <install|status|start|stop|restart|logs|uninstall>|status [--json]|tools [--json]|hooks [--json]|" +
+      "usage: ai-room <serve|setup|gate [install|uninstall|status]|usage [room] [--days N]|telemetry [--days N] [--print]|web [--tunnel|--stop|--rotate]|doctor [--json]|service <install|status|start|stop|restart|logs|uninstall>|status [--json]|tools [--json]|hooks [--json]|" +
         "console <room>|open <room> [flags]|attach <room>|add <room> <agent> [--role r] [--yes]|remove <room> <agent>|close <room>|restore [room...] [--yes] [--no-tabs]|delete <room>... [--yes]|agents <room>|pane <room> <agent> [show|hide|toggle]|" +
         "rooms [query] [--names]|messages <room> [--limit N|--all]|search <text> [--room R] [--agent A] [--first] [--limit N] [--json]|who <room>|storage [--json]|compact|attachments prune [--older-than 30d]>"
     );
