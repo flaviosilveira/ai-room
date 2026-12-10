@@ -278,6 +278,27 @@ def same_repository(path, cwd):
     return bool(repo) and not inside(path, [repo]) and git_common_dir(path) == repo
 
 
+INPUT_FILE = re.compile(r"(?<![<0-9])<\s*([^\s<>|;&()]+)")
+
+
+def input_shown(command, cwd):
+    """`db-rw x < change.sql`: the human approves what the file says, not its name."""
+    if not command:
+        return ""
+    shown = []
+    for name in INPUT_FILE.findall(command):
+        path = os.path.realpath(os.path.join(cwd or os.getcwd(), os.path.expanduser(name)))
+        try:
+            if os.path.getsize(path) > 8000:
+                shown.append(f"\n--- {name} (over 8 KB, not shown) ---")
+                continue
+            with open(path, encoding="utf-8") as handle:
+                shown.append(f"\n--- {name} ---\n{handle.read().rstrip()}")
+        except (OSError, UnicodeDecodeError):
+            continue
+    return "".join(shown)
+
+
 def redact(text):
     """The request is stored and shown in the console; keys and passwords stay out of it."""
     return SECRET.sub(lambda m: "AKIA…" if m.group(1) else f"{m.group(2) or m.group(4)}…", text)
@@ -419,7 +440,7 @@ def decide(harness, payload, room, agent):
     else:
         return "allow", "free: not on the lists"
 
-    allowed, answer = ask_human(room, agent, subject[:500], reason, tier)
+    allowed, answer = ask_human(room, agent, subject[:500] + input_shown(command, cwd), reason, tier)
     if allowed:
         if harness == "claude":
             remember_grant(room, agent, subject)

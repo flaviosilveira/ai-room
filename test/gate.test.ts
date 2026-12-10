@@ -293,6 +293,17 @@ describe.skipIf(!hasPython)("ai-room gate", { timeout: 30_000 }, () => {
     expect(call("git push --force origin main", "other")).not.toBe("allow");
   });
 
+  it("shows the file a command reads, so the human approves the SQL itself", () => {
+    const sql = path.join(dir, "fix.sql");
+    fs.writeFileSync(sql, "UPDATE accounts SET plan = 'pro' WHERE id = 42;\n");
+    const command = `git push origin x < ${sql}`;
+    expect(run("claude", "claude", { tool_name: "Bash", tool_input: { command }, cwd: dir })?.hookSpecificOutput?.permissionDecision).toBe("deny");
+    const db = openDb(dbPath);
+    const filed = pendingApprovals(db, "r").filter((a) => a.action.startsWith(command)).pop()!;
+    db.close();
+    expect(filed.action).toContain("UPDATE accounts SET plan = 'pro' WHERE id = 42;");
+  });
+
   it("keeps keys and passwords out of a filed request", () => {
     const script = `import importlib.util,sys;s=importlib.util.spec_from_file_location("g",sys.argv[1]);g=importlib.util.module_from_spec(s);s.loader.exec_module(g);print(g.redact(sys.argv[2]))`;
     const redact = (text: string) => spawnSync("python3", ["-c", script, GATE, text], { encoding: "utf8" }).stdout.trim();

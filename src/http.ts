@@ -206,7 +206,7 @@ export function createHttpApp(
   app.post("/gate/request", express.json(), (req, res) => {
     const room = typeof req.body?.room === "string" ? req.body.room : "";
     const agent = typeof req.body?.agent === "string" ? req.body.agent : "";
-    const action = typeof req.body?.action === "string" ? req.body.action.slice(0, 500) : "";
+    const action = typeof req.body?.action === "string" ? req.body.action.slice(0, 9000) : "";
     const reason = typeof req.body?.reason === "string" ? req.body.reason.slice(0, 300) : undefined;
     const tier = req.body?.tier === "lead" ? "lead" : "human";
     try {
