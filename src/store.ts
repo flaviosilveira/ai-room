@@ -674,7 +674,7 @@ export function roomDelete(db: Database.Database, room: string): { messages: num
       `DELETE FROM message_attachments WHERE message_id IN (SELECT id FROM messages WHERE room = ?)
           OR attachment_id IN (SELECT id FROM attachments WHERE room = ?)`
     ).run(room, room);
-    for (const table of ["attachments", "messages", "cursors", "participants", "room_profiles", "room_summaries"]) {
+    for (const table of ["attachments", "messages", "cursors", "participants", "room_profiles", "room_summaries", "approvals"]) {
       db.prepare(`DELETE FROM ${table} WHERE room = ?`).run(room);
     }
     db.prepare(`DELETE FROM rooms WHERE name = ?`).run(room);
