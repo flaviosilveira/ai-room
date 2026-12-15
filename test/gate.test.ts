@@ -291,6 +291,16 @@ describe.skipIf(!hasPython)("ai-room gate", { timeout: 30_000 }, () => {
     expect(send?.decision).toBe("allow");
   });
 
+  it("keeps an agent from speaking in another room as that room's own agent", () => {
+    const send = (room: string, agent: string) =>
+      run("claude", "claude", { tool_name: "mcp__ai-room__room_send", tool_input: { room, agent, message: "hi" } }, {})?.hookSpecificOutput;
+    const foreign = send("other", "claude");
+    expect(foreign?.permissionDecision).toBe("deny");
+    expect(foreign?.permissionDecisionReason).toContain('"claude@r"');
+    expect(send("other", "claude@r")?.permissionDecision).not.toBe("deny");
+    expect(send("r", "claude")?.permissionDecision).not.toBe("deny");
+  });
+
   it("lets agy edit inside the workspace and asks before editing outside it", () => {
     const edit = (file: string) =>
       run("agy", "agy", { toolCall: { name: "write_to_file", args: { TargetFile: file } }, workspacePaths: [dir] })?.decision;

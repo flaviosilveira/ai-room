@@ -408,6 +408,12 @@ def decide(harness, payload, room, agent):
     policy = load_policy()
     subject = command if command is not None else f"{tool} {json.dumps(args, sort_keys=True)}"
 
+    # The server knows an agent only by the name it gives, so posting to another
+    # room under the bare name speaks as that room's own agent and marks it busy.
+    other = args.get("room") if ROOM_TOOL.search(tool) else None
+    if room and agent and other and other != room and args.get("agent") == agent:
+        return "deny", f"in room {other} you are not its {agent}: call it again with agent \"{agent}@{room}\""
+
     # Reads stay free: agents open the room's attachments under ~/.ai-room.
     if (command is not None or EDIT_TOOL.search(tool)) and protected(subject):
         return "deny", "it changes ai-room's own state or an agent's settings"
