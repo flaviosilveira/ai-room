@@ -1,7 +1,8 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { harnessFor } from "./invite.js";
+import { LAUNCHERS, harnessFor } from "./invite.js";
+import { resolveConvention } from "./presets.js";
 import { EFFORTS } from "./types.js";
 import type { Effort, RosterEntry } from "./types.js";
 
@@ -31,6 +32,86 @@ export interface OpenFlags {
   defaults: boolean;
 }
 
+/** A mistake in what was typed: shown as its message alone, never as a stack trace. */
+export class UsageError extends Error {}
+
+/** Flags that take a value, each with how to write it. */
+const VALUE_FLAGS: Record<string, string> = {
+  "--brief": '--brief "what the room is for"',
+  "--convention": "--convention caveman,ponytail",
+  "--tool": "--tool rtk,graphify",
+  "--invite": "--invite claude,codex",
+  "--role": '--role codex="code reviewer"',
+  "--model": "--model claude=opus,codex=gpt-5.5",
+  "--effort": "--effort claude=high,codex=medium",
+  "--kb": "--kb my-project",
+  "--lead": "--lead claude",
+};
+const SWITCHES = [
+  "--no-plan", "--reuse", "--dry-run", "--detached", "--no-monitor", "--no-files",
+  "--no-lead", "--no-defaults", "--new", "--mouse", "--no-mouse",
+];
+const FLAGS = [...Object.keys(VALUE_FLAGS), ...SWITCHES];
+const COMMA_LISTS = new Set(["--convention", "--tool", "--invite", "--model", "--effort"]);
+/** An empty value clears these two; for any other flag it is a missing one. */
+const CLEARABLE = new Set(["--brief", "--convention"]);
+
+function editDistance(a: string, b: string): number {
+  let row = Array.from({ length: b.length + 1 }, (_, j) => j);
+  for (let i = 1; i <= a.length; i += 1) {
+    const next = [i];
+    for (let j = 1; j <= b.length; j += 1) {
+      next.push(Math.min(row[j] + 1, next[j - 1] + 1, row[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1)));
+    }
+    row = next;
+  }
+  return row[b.length];
+}
+
+function closest(word: string, options: string[]): string | undefined {
+  return options
+    .map((option) => ({ option, distance: editDistance(word.toLowerCase(), option) }))
+    .filter(({ distance }) => distance <= 2)
+    .sort((a, b) => a.distance - b.distance)[0]?.option;
+}
+
+/** What is wrong with an argument that is no flag, and how to write it. */
+function explainArgument(argv: string[], at: number, lastFlag: string | undefined): string {
+  const arg = argv[at];
+  const next = argv[at + 1];
+  if (/^[-–—]+$/.test(arg)) {
+    const joined = `--${next}`;
+    return FLAGS.includes(joined)
+      ? `"${arg} ${next}" has a space in it. Write it together: ${VALUE_FLAGS[joined] ?? joined}`
+      : `"${arg}" on its own is not a flag.\nFlags: ${FLAGS.join(", ")}`;
+  }
+  const dashed = /^[-–—]+([^=]+)(=?)/.exec(arg);
+  if (dashed) {
+    const typed = arg.split("=")[0];
+    const flag = `--${dashed[1].toLowerCase()}`;
+    const known = FLAGS.includes(flag) ? flag : undefined;
+    if (known && dashed[2]) {
+      return VALUE_FLAGS[known]
+        ? `"${typed}=" does not work here. Use a space before the value: ${VALUE_FLAGS[known]}`
+        : `${known} takes no value. Write just ${known}`;
+    }
+    const meant = known ?? closest(flag, FLAGS);
+    return meant
+      ? `Unknown flag "${typed}". Did you mean ${meant}? Example: ${VALUE_FLAGS[meant] ?? meant}`
+      : `Unknown flag "${typed}".\nFlags: ${FLAGS.join(", ")}`;
+  }
+  if (lastFlag && /^[“”‘’]/.test(argv[at - 1])) {
+    return `The text after ${lastFlag} uses curly quotes, which the shell does not understand. Use straight quotes: ${VALUE_FLAGS[lastFlag]}`;
+  }
+  if (lastFlag && COMMA_LISTS.has(lastFlag)) {
+    return `Unexpected "${arg}" after ${lastFlag}. Separate items with commas and no spaces: ${VALUE_FLAGS[lastFlag]}`;
+  }
+  if (lastFlag) return `Unexpected "${arg}" after ${lastFlag}. Put text with spaces in quotes: ${VALUE_FLAGS[lastFlag]}`;
+  const undashed = `--${arg.toLowerCase()}`;
+  if (FLAGS.includes(undashed)) return `"${arg}" is missing its dashes: ${VALUE_FLAGS[undashed] ?? undashed}`;
+  return `Unexpected "${arg}". Only flags go after the room name.\nFlags: ${FLAGS.join(", ")}`;
+}
+
 /** More instances than this of one agent is almost always a typo that would burn tokens. */
 export const MAX_INSTANCES = 5;
 
@@ -50,7 +131,7 @@ export function expandInvite(entries: string[]): string[] {
     const [, name, countText] = match;
     const count = Number(countText);
     if (count < 1 || count > MAX_INSTANCES) {
-      throw new Error(`"${entry}": between 1 and ${MAX_INSTANCES} instances of one agent`);
+      throw new UsageError(`"${entry}": between 1 and ${MAX_INSTANCES} instances of one agent`);
     }
     const base = harnessFor(name);
     // n instances in total: those already listed count toward it.
@@ -81,17 +162,44 @@ export function parseOpenFlags(argv: string[]): OpenFlags {
 
     defaults: true,
   };
+  // The value flag just read, while a loose word could still belong to it.
+  let lastFlag: string | undefined;
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
-    const value = () => argv[++i] ?? "";
-    const pairs = () => value().split(",").map((pair) => pair.split("=")).filter(([agent, v]) => agent && v);
+    const value = () => {
+      const given = argv[i + 1];
+      if (given === undefined || FLAGS.includes(given) || (!given.trim() && !CLEARABLE.has(arg))) {
+        throw new UsageError(`${arg} needs a value. Example: ${VALUE_FLAGS[arg]}`);
+      }
+      i += 1;
+      return given;
+    };
+    const pair = (text: string) => {
+      const [agent, ...rest] = text.split("=");
+      if (!agent.trim() || !rest.join("=").trim()) {
+        throw new UsageError(`${arg} "${text}" must be agent=value. Example: ${VALUE_FLAGS[arg]}`);
+      }
+      return [agent.trim(), rest.join("=").trim()];
+    };
+    const pairs = () => value().split(",").filter((text) => text.trim()).map(pair);
     if (arg === "--brief") flags.brief = value();
-    else if (arg === "--convention") flags.convention = value();
+    else if (arg === "--convention") {
+      flags.convention = value();
+      try {
+        resolveConvention(flags.convention);
+      } catch (error) {
+        throw new UsageError((error as Error).message);
+      }
+    }
     else if (arg === "--tool") flags.tools.push(...value().split(",").filter(Boolean));
     else if (arg === "--invite") flags.invite = expandInvite([...flags.invite, ...value().split(",").filter(Boolean)]);
     else if (arg === "--role") {
-      const [agent, ...rest] = value().split("=");
-      if (agent && rest.length) flags.roles.set(agent, rest.join("="));
+      const text = value();
+      if (/,\s*(claude|codex|agy)(-[\w-]+)?=/.test(text)) {
+        throw new UsageError("--role takes one agent at a time. Repeat it: --role claude=writer --role codex=reviewer");
+      }
+      const [agent, role] = pair(text);
+      flags.roles.set(agent, role);
     } else if (arg === "--model") for (const [agent, model] of pairs()) flags.models.set(agent, model);
     else if (arg === "--effort") {
       for (const [agent, effort] of pairs()) flags.efforts.set(agent, parseEffort(effort));
@@ -108,9 +216,31 @@ export function parseOpenFlags(argv: string[]): OpenFlags {
     else if (arg === "--new") flags.forceNew = true;
     else if (arg === "--mouse") flags.mouse = true;
     else if (arg === "--no-mouse") flags.mouse = false;
-    else throw new Error(`Unknown flag "${arg}"`);
+    else throw new UsageError(explainArgument(argv, i, lastFlag));
+    lastFlag = VALUE_FLAGS[arg] ? arg : undefined;
   }
+  checkAgents(flags);
   return flags;
+}
+
+function checkAgents(flags: OpenFlags): void {
+  if (!flags.invite.length) return;
+  const known = Object.keys(LAUNCHERS);
+  for (const agent of flags.invite) {
+    if (known.includes(harnessFor(agent))) continue;
+    const meant = closest(agent, known);
+    throw new UsageError(`Unknown agent "${agent}" in --invite.${meant ? ` Did you mean ${meant}?` : ""} Available: ${known.join(", ")}`);
+  }
+  const named: [string, string[]][] = [
+    ["--role", [...flags.roles.keys()]],
+    ["--model", [...flags.models.keys()]],
+    ["--effort", [...flags.efforts.keys()]],
+    ["--lead", flags.lead ? [flags.lead] : []],
+  ];
+  for (const [flag, agents] of named) {
+    const missing = agents.find((agent) => !flags.invite.includes(agent));
+    if (missing) throw new UsageError(`${flag} names "${missing}", who is not in --invite (${flags.invite.join(", ")}).`);
+  }
 }
 
 /**
@@ -132,7 +262,7 @@ export function nearRoom(name: string, existing: string[]): string | null {
 
 export function parseEffort(value: string): Effort {
   const effort = value === "xhigh" ? "max" : value;
-  if (!(EFFORTS as readonly string[]).includes(effort)) throw new Error(`effort "${value}": one of ${EFFORTS.join(", ")}`);
+  if (!(EFFORTS as readonly string[]).includes(effort)) throw new UsageError(`effort "${value}": one of ${EFFORTS.join(", ")}`);
   return effort as Effort;
 }
 

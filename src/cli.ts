@@ -57,8 +57,10 @@ import {
   assignLead,
   classifyJoins,
   loadOpenDefaults,
+  UsageError,
   parseOpenFlags,
   reuseVerdict,
+  type OpenFlags,
   withDefaults,
 } from "./open.js";
 import { hookSnippet, hookStatus } from "./hooks.js";
@@ -253,13 +255,23 @@ async function confirmReuse(room: string, messages: number): Promise<boolean> {
 }
 
 async function open(room: string, argv: string[]): Promise<void> {
-  if (!room || room.startsWith("-")) {
+  if (!room || /^[-–—]/.test(room)) {
     console.error("Missing room name: pass a name after 'ai-room open', before any flags.");
     console.error(
       'usage: ai-room open <room> [--brief "..."] [--convention caveman|ponytail] [--tool graphify,rtk,grill-me]\n' +
         "                       [--invite codex,agy] [--role codex=reviewer] [--reuse] [--mouse] [--no-files] [--no-defaults] [--detached] [--dry-run]"
     );
     process.exit(1);
+  }
+
+  let given: OpenFlags;
+  try {
+    given = parseOpenFlags(argv);
+  } catch (error) {
+    if (!(error instanceof UsageError)) throw error;
+    console.error(error.message);
+    console.error("Nothing was opened or changed.");
+    process.exit(2);
   }
 
   const db = openDb();
@@ -286,7 +298,7 @@ async function open(room: string, argv: string[]): Promise<void> {
     }
   }
   const existed = roomExists(db, room);
-  let flags = withDefaults(parseOpenFlags(argv), defaults, !existed);
+  let flags = withDefaults(given, defaults, !existed);
   if (!existed && !flags.invite.length) {
     console.error(`a new room needs its team: ai-room open ${room} --invite claude,codex --brief "..."`);
     console.error("(or set the agents you usually invite once with ai-room setup)");
@@ -1169,7 +1181,7 @@ switch (cmd) {
   default:
     // `ai-room <room> --brief ... --invite ...` is `open` with the word left out.
     // Only with flags after it: a mistyped command alone still gets the usage.
-    if (cmd && !cmd.startsWith("-") && arg?.startsWith("--")) {
+    if (cmd && !cmd.startsWith("-") && /^(--|[–—])/.test(arg ?? "")) {
       await open(cmd, process.argv.slice(3));
       break;
     }

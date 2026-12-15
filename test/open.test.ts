@@ -6,7 +6,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
-import { agentsToLaunch, charterPatch, expandInvite, loadOpenDefaults, parseOpenFlags, pickLead, withDefaults } from "../src/open.js";
+import { UsageError, agentsToLaunch, charterPatch, expandInvite, loadOpenDefaults, parseOpenFlags, pickLead, withDefaults } from "../src/open.js";
 import { DRIVERS_FOR_TEST, attachArgv, canAttach, insideMultiplexer } from "../src/session.js";
 
 describe("open command arguments", () => {
@@ -221,5 +221,48 @@ describe("several instances in --invite", () => {
   it("refuses a count that looks like a typo", () => {
     expect(() => parseOpenFlags(["--invite", "claude*30"])).toThrow(/between 1 and 5/);
     expect(() => parseOpenFlags(["--invite", "claude*0"])).toThrow(/between 1 and 5/);
+  });
+});
+
+describe("mistyped open flags", () => {
+  it.each([
+    [["--", "brief", "x"], /"-- brief" has a space in it.*--brief "/],
+    [["—brief", "x"], /Did you mean --brief\?/],
+    [["-invite", "claude"], /Did you mean --invite\?/],
+    [["--breif", "x"], /Unknown flag "--breif". Did you mean --brief\?/],
+    [["--brief=x"], /Use a space before the value/],
+    [["--reuse=yes"], /--reuse takes no value/],
+    [["--nonsense"], /Unknown flag "--nonsense".\nFlags: --brief/],
+    [["brief", "x"], /missing its dashes: --brief/],
+    [["--brief"], /--brief needs a value/],
+    [["--brief", "--invite", "claude"], /--brief needs a value/],
+    [["--invite", ""], /--invite needs a value/],
+    [["--brief", "fix", "the", "tool"], /Unexpected "the" after --brief. Put text with spaces in quotes/],
+    [["--brief", "“fix", "it”"], /curly quotes/],
+    [["--invite", "claude,", "codex"], /Unexpected "codex" after --invite. Separate items with commas and no spaces/],
+    [["--invite", "cluade"], /Unknown agent "cluade" in --invite. Did you mean claude\?/],
+    [["--role", "reviewer"], /--role "reviewer" must be agent=value/],
+    [["--role", "claude=writer,codex=reviewer"], /one agent at a time/],
+    [["--model", "opus"], /--model "opus" must be agent=value/],
+    [["--effort", "high"], /--effort "high" must be agent=value/],
+    [["--convention", "cavemen"], /Unknown convention preset "cavemen". Available: caveman/],
+    [["--invite", "claude", "--lead", "codex"], /--lead names "codex", who is not in --invite/],
+  ])("explains %j", (argv, message) => {
+    expect(() => parseOpenFlags(argv)).toThrow(UsageError);
+    expect(() => parseOpenFlags(argv)).toThrow(message);
+  });
+
+  it("keeps a brief that starts with a dash", () => {
+    expect(parseOpenFlags(["--brief", "- first item"]).brief).toBe("- first item");
+  });
+
+  it.each([["open", "r"], ["r"]])("prints the fix instead of a stack trace for %j", (...command) => {
+    const result = spawnSync(process.execPath, ["--import", "tsx", "src/cli.ts", ...command, "--", "brief", "x"], {
+      encoding: "utf8",
+      timeout: 10_000,
+    });
+    expect(result.status).toBe(2);
+    expect(result.stderr).toContain("Write it together: --brief");
+    expect(result.stderr).not.toContain("    at ");
   });
 });
