@@ -42,6 +42,19 @@ function ensureRoom(
   return { room: row, created: insert?.changes === 1 };
 }
 
+/**
+ * Idle, and not woken since it said so. Only for a session reached through a
+ * queue: a notice typed into the pane of an agent that is in fact working
+ * could answer a permission prompt.
+ */
+function asleep(db: Database.Database, room: string, agent: string): boolean {
+  return Boolean(
+    db
+      .prepare(`SELECT 1 FROM participants WHERE room = ? AND agent = ? AND status = 'idle' AND wake_kind = 'codex-queue' AND woken_at < status_updated_at`)
+      .get(room, agent)
+  );
+}
+
 function ensureParticipant(
   db: Database.Database,
   room: string,
@@ -62,6 +75,10 @@ function ensureParticipant(
   const newcomerActive = activates;
 
   if (existing && !existing.active && !activates) {
+    db.prepare(`UPDATE participants SET last_seen_at = ? WHERE room = ? AND agent = ?`).run(now, room, agent);
+  } else if (existing && !activates && asleep(db, room, agent)) {
+    // A script the agent left running posts under its name when a job ends. No
+    // turn is running, so it stays idle: marked as working, nothing woke it again.
     db.prepare(`UPDATE participants SET last_seen_at = ? WHERE room = ? AND agent = ?`).run(now, room, agent);
   } else if (existing) {
     // Any call from the agent means its turn is running, so it is no longer
@@ -153,6 +170,8 @@ export function roomJoin(
     role?: string;
     harness?: string;
     createIfMissing?: boolean;
+    /** How this very session is resumed; replaces the one of an earlier process. */
+    wake?: WakeSpec;
   }
 ): {
   room: RoomInfo;
@@ -175,7 +194,7 @@ export function roomJoin(
   // that already did work has to say so, or the agent starts over from the brief.
   const history = roomMessageCount(db, params.room);
 
-  const participant = ensureParticipant(
+  ensureParticipant(
     db,
     params.room,
     params.agent,
@@ -183,6 +202,10 @@ export function roomJoin(
     true,
     params.harness ?? rosterEntry?.harness ?? null
   );
+  // Wakes spent on the process before this one say nothing about this one.
+  db.prepare(`UPDATE participants SET wake_attempts = 0 WHERE room = ? AND agent = ?`).run(params.room, params.agent);
+  if (params.wake) setWakeTarget(db, { room: params.room, agent: params.agent, wake: params.wake });
+  const participant = getParticipant(db, params.room, params.agent)!;
   const briefing = roomBriefing(db, params.room, params.agent);
   const summary = roomSummary(db, params.room);
   const catchUp = !history
@@ -819,6 +842,8 @@ export interface WakeTarget {
   unread: number;
   /** The agent's read position when this target was selected. */
   cursor: number;
+  /** The newest unread message that calls it. */
+  newest: number;
 }
 
 /**
@@ -862,16 +887,26 @@ export function roomLeads(db: Database.Database, room: string): Set<string> {
   return new Set(rows.filter((row) => row.role?.split(/,\s*/).includes("lead")).map((row) => row.agent));
 }
 
-/** Idle agents in this room that have something to come back for. */
+/**
+ * An agent that says it is working and has not called in this long probably
+ * ended its turn without room_idle. Codex queues a notice that lands mid-turn,
+ * so being wrong costs one late read; a pane would take it as typed, over
+ * whatever prompt is open, so those are left alone.
+ */
+export const SILENT_WORKER_MS = 15 * 60_000;
+
+/** Agents in this room that are asleep and have something to come back for. */
 export function idleParticipantsWithUnread(
   db: Database.Database,
-  room: string
+  room: string,
+  now = Date.now()
 ): WakeTarget[] {
   const leads = roomLeads(db, room);
-  const since = db.prepare("SELECT agent, origin, recipients FROM messages WHERE room = ? AND id > ?");
+  const since = db.prepare("SELECT id, agent, origin, recipients FROM messages WHERE room = ? AND id > ? ORDER BY id DESC");
   return (db
     .prepare(
       `SELECT p.agent, p.wake_kind as wakeKind, p.wake_id as wakeId, p.idle_mark as idleMark,
+              p.status, p.wake_cursor as wakeCursor, p.wake_attempts as attempts, p.wake_message as wakeMessage,
               COALESCE((SELECT c.last_message_id FROM cursors c
                          WHERE c.room = p.room AND c.agent = p.agent), 0) as cursor,
               (SELECT COUNT(*) FROM messages m
@@ -880,44 +915,61 @@ export function idleParticipantsWithUnread(
                                         WHERE c.room = p.room AND c.agent = p.agent), 0)
               ) as unread
        FROM participants p
-       WHERE p.room = ? AND p.active = 1 AND p.status = 'idle'
-         AND p.wake_kind IS NOT NULL AND p.wake_id IS NOT NULL
-         -- And it has not already been resumed twice for this same position.
-         AND (p.wake_cursor != COALESCE((SELECT c.last_message_id FROM cursors c
-                                          WHERE c.room = p.room AND c.agent = p.agent), 0)
-              OR p.wake_attempts < ${WAKE_ATTEMPT_LIMIT})`
+       WHERE p.room = ? AND p.active = 1
+         AND (p.status = 'idle' OR (p.status = 'working' AND p.wake_kind = 'codex-queue' AND p.last_seen_at < ?))
+         AND p.wake_kind IS NOT NULL AND p.wake_id IS NOT NULL`
     )
-    .all(room) as (WakeTarget & { idleMark: number })[])
-    // Something for it that it has not read, and that arrived after it fell asleep.
-    .filter((target) =>
-      (since.all(room, Math.max(target.idleMark, target.cursor)) as { agent: string; origin: string; recipients: string | null }[])
-        .some((message) => callsAgent(message, target.agent, leads))
-    )
-    .map(({ idleMark: _, ...target }) => target);
+    .all(room, now - SILENT_WORKER_MS) as (Omit<WakeTarget, "newest"> & {
+      idleMark: number;
+      status: string;
+      wakeCursor: number;
+      attempts: number;
+      wakeMessage: number;
+    })[])
+    .flatMap(({ idleMark, status, wakeCursor, attempts, wakeMessage, ...target }) => {
+      // Something for it that it has not read, and that arrived after it fell asleep.
+      const unread = since.all(room, Math.max(idleMark, target.cursor)) as { id: number; agent: string; origin: string; recipients: string | null }[];
+      const newest = unread.find(
+        // One that may still be working is only interrupted by name.
+        (message) => callsAgent(message, target.agent, leads) && (status === "idle" || message.recipients)
+      )?.id;
+      if (newest === undefined) return [];
+      const ignored = wakeCursor === target.cursor && attempts >= WAKE_ATTEMPT_LIMIT && newest <= wakeMessage;
+      return ignored ? [] : [{ ...target, newest }];
+    });
 }
 
 /**
  * Counts one resume against the agent's current read position. The counter
- * resets as soon as it reads something, so an agent that keeps up is never
- * throttled, and one that ignores the room stops being resumed.
+ * resets as soon as it reads something or something new calls it, so only
+ * repeating the same notice is throttled.
  */
 export function recordWakeAttempt(
   db: Database.Database,
   room: string,
   agent: string,
-  cursor: number
+  cursor: number,
+  newest: number
 ): void {
   db.prepare(
     `UPDATE participants
-     SET wake_attempts = CASE WHEN wake_cursor = ? THEN wake_attempts + 1 ELSE 1 END,
-         wake_cursor = ?
+     SET wake_attempts = CASE WHEN wake_cursor = ? AND wake_message >= ? THEN wake_attempts + 1 ELSE 1 END,
+         wake_cursor = ?, wake_message = ?, woken_at = ?
      WHERE room = ? AND agent = ?`
-  ).run(cursor, cursor, room, agent);
+  ).run(cursor, newest, cursor, newest, Date.now(), room, agent);
+}
+
+/** The wake reached a session that could not run: it read nothing and is still asleep. */
+export function undoWake(db: Database.Database, room: string, agent: string, cursor: number): void {
+  const undone = db
+    .prepare(`UPDATE participants SET wake_attempts = 0, woken_at = 0 WHERE room = ? AND agent = ? AND status = 'idle'`)
+    .run(room, agent);
+  if (undone.changes) db.prepare("UPDATE cursors SET last_message_id = ? WHERE room = ? AND agent = ?").run(cursor, room, agent);
 }
 
 /**
- * How many times an agent may be resumed without reading anything before the
- * room stops trying. Waking is cheap for the server and expensive for the
+ * How many times an agent may be resumed for the same messages without reading
+ * anything before the room stops trying. Waking is cheap for the server and expensive for the
  * agent: two ignored resumes are a problem to show, not to repeat.
  */
 export const WAKE_ATTEMPT_LIMIT = 2;

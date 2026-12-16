@@ -527,6 +527,14 @@ export function paneBusy(paneId: string): boolean {
   return result.ok && result.out === "1";
 }
 
+/** What an agent's pane shows right now, or null when it has none. */
+export function paneText(session: string, agent: string): string | null {
+  const paneId = tmuxBin() ? paneForAgent(session, agent) : null;
+  if (!paneId) return null;
+  const result = run(...tmuxArgv(["capture-pane", "-p", "-J", "-t", paneId]));
+  return result.ok ? result.out : null;
+}
+
 /** Detaches every client of one workspace. Panes, agents and room keep running. */
 export function detachWorkspace(
   driver: MultiplexerDriver,

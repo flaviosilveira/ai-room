@@ -148,6 +148,7 @@ export function harnessFor(agent: string, declared?: string): string {
  */
 export function joinPrompt(room: string, agent: string, harness = harnessFor(agent)): string {
   const wake = WAKE_BY_HARNESS[harness];
+  const target = wake ? `, wake: {kind: "${wake.kind}", id: <the value of $${wake.env} in your environment>}` : "";
   const idle = PANE_WOKEN.has(harness)
     ? [
         `When you have no work left, call room_idle with {room: "${room}", agent: "${agent}"}`,
@@ -156,8 +157,7 @@ export function joinPrompt(room: string, agent: string, harness = harnessFor(age
       ]
     : wake
     ? [
-        "When you have no work left, call room_idle with",
-        `{room: "${room}", agent: "${agent}", wake: {kind: "${wake.kind}", id: <the value of $${wake.env} in your environment>}}`,
+        "When you have no work left, call room_idle with the same room, agent and wake",
         "and end your turn. Nothing runs while you are idle, and ai-room resumes you when a message arrives.",
       ]
     : [
@@ -168,7 +168,7 @@ export function joinPrompt(room: string, agent: string, harness = harnessFor(age
 
   return [
     `Join the ai-room "${room}" as agent "${agent}" by calling room_join`,
-    `with {room: "${room}", agent: "${agent}"}.`,
+    `with {room: "${room}", agent: "${agent}"${target}}.`,
     "Read your briefing and begin the work your role calls for immediately,",
     "without waiting to be told.",
     "Coordinate with your teammates through room_send.",
@@ -177,6 +177,10 @@ export function joinPrompt(room: string, agent: string, harness = harnessFor(age
     // time; typing into a pane is worse, since the human's console would pass
     // it on as the human's own words.
     "Follow your teammates through the room only; do not read or type into other tmux panes.",
+    // Five subagents at once spent agy's whole quota window in 15 minutes and delivered nothing.
+    ...(harness === "agy"
+      ? ["Do the work yourself, without starting subagents: they spend your plan's quota in minutes. If a task is too big for you alone, say so in the room."]
+      : []),
     ...idle,
     "Never sit in a room_wait loop.",
     "If a human talks to you here, answer them and then go back to work or to idle;",

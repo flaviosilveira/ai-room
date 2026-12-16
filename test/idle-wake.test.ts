@@ -27,6 +27,7 @@ import {
 } from "../src/wake.js";
 import { renderParticipant } from "../src/console.js";
 import { harnessFor, joinPrompt } from "../src/invite.js";
+import { quotaResetMs } from "../src/live.js";
 import { reuseVerdict, classifyJoins } from "../src/open.js";
 import { spawnSync } from "node:child_process";
 import {
@@ -453,6 +454,19 @@ describe("going idle is a decision about everything said so far", () => {
     expect(roomWho(db, { room: "r" }).find((p) => p.agent === "codex")!.unread).toBe(1);
   });
 
+  it("tries again when something new is said, even if it never read the old", () => {
+    roomSend(db, { room: "r", agent: "claude", message: "um" });
+    const calls: string[][] = [];
+    const wake = new WakeService({ run: (argv) => (calls.push(argv), { ok: true }), minIntervalMs: 0 });
+    roomIdle(db, { room: "r", agent: "codex", wake: CODEX_WAKE });
+    for (let attempt = 0; attempt < 3; attempt += 1) wake.wakeRoom(db, "r");
+    expect(calls).toHaveLength(2);
+
+    roomSend(db, { room: "r", agent: "claude", message: "dois" });
+    for (let attempt = 0; attempt < 3; attempt += 1) wake.wakeRoom(db, "r");
+    expect(calls).toHaveLength(4);
+  });
+
   it("starts counting again once the agent actually reads", () => {
     roomSend(db, { room: "r", agent: "claude", message: "um" });
     const calls: string[][] = [];
@@ -502,6 +516,8 @@ describe("no state where an agent is both asleep and running", () => {
 
   it("leaves idle the moment the agent acts again", () => {
     roomIdle(db, { room: "r", agent: "codex", wake: CODEX_WAKE });
+    roomSend(db, { room: "r", agent: "claude", message: "acorda" });
+    new WakeService({ run: () => ({ ok: true }) }).wakeRoom(db, "r");
     roomSend(db, { room: "r", agent: "codex", message: "acordei e respondi" });
     expect(who("codex").status).toBe("working");
     expect(who("codex").wake).toEqual(CODEX_WAKE);
@@ -510,6 +526,47 @@ describe("no state where an agent is both asleep and running", () => {
     const calls: string[][] = [];
     new WakeService({ run: (argv) => (calls.push(argv), { ok: true }) }).wakeRoom(db, "r");
     expect(calls).toEqual([]);
+  });
+
+  it("stays idle when a script it left running posts under its name", () => {
+    roomIdle(db, { room: "r", agent: "codex", wake: CODEX_WAKE });
+    roomSend(db, { room: "r", agent: "codex", message: "testes terminaram", to: ["claude"] });
+    expect(who("codex").status).toBe("idle");
+
+    roomSend(db, { room: "r", agent: "claude", message: "pode ler", to: ["codex"] });
+    const calls: string[][] = [];
+    new WakeService({ run: (argv) => (calls.push(argv), { ok: true }) }).wakeRoom(db, "r");
+    expect(calls).toHaveLength(1);
+  });
+
+  it("reaches an agent that went silent without room_idle, but only by name", () => {
+    roomIdle(db, { room: "r", agent: "codex", wake: CODEX_WAKE });
+    roomListen(db, { room: "r", agent: "codex" });
+    const wakes = () => idleParticipantsWithUnread(db, "r").map((target) => target.agent);
+    roomSend(db, { room: "r", agent: "claude", message: "para você", to: ["codex"] });
+    expect(wakes()).toEqual([]);
+    db.exec("UPDATE participants SET last_seen_at = last_seen_at - 3600000 WHERE agent = 'codex'");
+    expect(wakes()).toEqual(["codex"]);
+
+    roomListen(db, { room: "r", agent: "codex" });
+    roomSend(db, { room: "r", agent: "claude", message: "para todos" });
+    db.exec("UPDATE participants SET last_seen_at = last_seen_at - 3600000 WHERE agent = 'codex'");
+    expect(wakes()).toEqual([]);
+  });
+
+  it("never types into a pane whose agent says it is working", () => {
+    roomIdle(db, { room: "r", agent: "claude", wake: { kind: "tmux-pane", id: "airoom-sala-abcdef1234" } });
+    roomListen(db, { room: "r", agent: "claude" });
+    roomSend(db, { room: "r", agent: "codex", message: "para você", to: ["claude"] });
+    db.exec("UPDATE participants SET last_seen_at = last_seen_at - 3600000 WHERE agent = 'claude'");
+    expect(idleParticipantsWithUnread(db, "r")).toEqual([]);
+  });
+
+  it("points the room at the session that just joined", () => {
+    roomIdle(db, { room: "r", agent: "codex", wake: CODEX_WAKE });
+    const wake = { kind: "codex-queue" as const, id: "99999999-2222-4333-8444-555555555555" };
+    expect(roomJoin(db, { room: "r", agent: "codex", wake }).participant.wake).toEqual(wake);
+    expect(joinPrompt("r", "codex")).toMatch(/room_join with \{room: "r", agent: "codex", wake: /);
   });
 
   it("leaves idle when the agent only reads", () => {
@@ -606,6 +663,61 @@ describe("a wake never holds the server", () => {
     report!("codex exited 1");
     expect(roomWho(db, { room: "r" }).find((p) => p.agent === "codex")!.wakeError).toMatch(/exited 1/);
     db.close();
+  });
+});
+
+describe("an agent whose plan ran out of quota", () => {
+  const QUOTA = `> ai-room notification (automated): 1 unread message(s)\n⚠ Individual quota reached. Please upgrade your subscription to increase your limits.\nResets in 2h4m15s.\nError ID: x`;
+
+  it("reads the reset from the last turn only", () => {
+    expect(quotaResetMs(QUOTA)).toBe(((2 * 60 + 4) * 60 + 15) * 1000);
+    expect(quotaResetMs(`${QUOTA}\n> ai-room notification: 2 unread\n● Called 2 MCP tools`)).toBeNull();
+    expect(quotaResetMs("all good")).toBeNull();
+  });
+
+  it("is woken at the reset, with the human's message still unread", () => {
+    const db = openDb(":memory:");
+    for (const agent of ["human", "agy"]) roomJoin(db, { room: "r", agent });
+    roomIdle(db, { room: "r", agent: "agy", wake: { kind: "tmux-pane", id: "airoom-sala-abcdef1234" } });
+    let now = Date.now();
+    let screen = QUOTA;
+    const delivered: string[] = [];
+    let timers: { at: number; run: () => void }[] = [];
+    const advance = (ms: number) => {
+      now += ms;
+      const due = timers.filter((timer) => timer.at <= now);
+      timers = timers.filter((timer) => timer.at > now);
+      for (const timer of due) timer.run();
+    };
+    const wake = new WakeService({
+      now: () => now,
+      schedule: (run, delayMs) => timers.push({ at: now + delayMs, run }),
+      deliver: (_session, _agent, message) => (delivered.push(message), { ok: true }),
+      paneText: () => screen,
+    });
+    const agy = () => roomWho(db, { room: "r" }).find((p) => p.agent === "agy")!;
+
+    roomSend(db, { room: "r", agent: "human", origin: "human", message: "revisa isso", to: ["agy"] });
+    wake.wakeRoom(db, "r");
+    expect(agy().unread).toBe(0);
+    advance(20_000);
+    expect(agy().unread).toBe(1);
+    expect(agy().wakeError).toMatch(/out of quota/);
+
+    wake.wakeRoom(db, "r");
+    advance(60 * 60_000);
+    expect(delivered).toHaveLength(1);
+
+    screen = "";
+    advance(70 * 60_000);
+    expect(delivered).toHaveLength(2);
+    expect(delivered[1]).toContain("revisa isso");
+    db.close();
+  });
+
+  it("is told not to start subagents", () => {
+    expect(joinPrompt("r", "agy")).toMatch(/without starting subagents/);
+    expect(joinPrompt("r", "claude")).not.toMatch(/subagents/);
   });
 });
 

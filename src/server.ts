@@ -65,10 +65,14 @@ export function createAiRoomServer(
           .describe(
             "Create the room when missing. Defaults to true for backward compatibility. Use false when rejoining a persistent workspace to prevent typo-created rooms."
           ),
+        wake: z
+          .object({ kind: z.enum(WAKE_KINDS as [string, ...string[]]), id: z.string() })
+          .optional()
+          .describe("On Codex {kind: 'codex-queue', id: <your CODEX_THREAD_ID>}, so the room reaches this session and not an earlier one. Omit it elsewhere."),
       },
     },
-    async ({ room, agent, role, createIfMissing }) => {
-      const result = roomJoin(db, { room, agent, role, createIfMissing });
+    async ({ room, agent, role, createIfMissing, wake }) => {
+      const result = roomJoin(db, { room, agent, role, createIfMissing, wake: wake === undefined ? undefined : parseWakeSpec(wake) });
       return { content: [{ type: "text", text: JSON.stringify(result) }] };
     }
   );

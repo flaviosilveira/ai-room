@@ -1,17 +1,18 @@
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { claudeDir as claudeHome, codexDir as codexHome } from "./platform.js";
 
 /**
  * Tokens each room's agents spent, read from the harnesses' own session logs:
- * Claude Code's transcripts and Codex's rollouts. A session belongs to a room
- * when its first prompt is the one ai-room launches it with. agy keeps no
- * usage on disk, so it is reported without numbers.
+ * Claude Code's transcripts, Codex's rollouts and agy's transcripts. A session
+ * belongs to a room when its first prompt is the one ai-room launches it with;
+ * an agy subagent belongs to the agent that started it.
  */
 export interface AgentUsage {
   room: string;
   agent: string;
-  harness: "claude" | "codex";
+  harness: "claude" | "codex" | "agy";
   sessions: number;
   input: number;
   cached: number;
@@ -143,11 +144,71 @@ function codexSession(file: string): AgentUsage | null {
   return usage;
 }
 
-export function roomUsage(options: { room?: string; days?: number; claudeDir?: string; codexDir?: string } = {}): AgentUsage[] {
+/** Where agy keeps `<conversation>/.system_generated/logs/transcript.jsonl`. */
+function agySessions(dir: string, since: number): AgentUsage[] {
+  type Owner = { room: string; agent: string };
+  const owners = new Map<string, Owner | { parent: string }>();
+  const transcript = (id: string) => path.join(dir, id, ".system_generated", "logs", "transcript.jsonl");
+  const read = (id: string): string[] => {
+    try {
+      return fs.readFileSync(transcript(id), "utf8").split("\n");
+    } catch {
+      return [];
+    }
+  };
+  const ownerOf = (id: string, lines = read(id), depth = 0): Owner | null => {
+    if (!owners.has(id)) {
+      const parent = /\bsender=([0-9a-f-]{36})\b/.exec(lines[0] ?? "")?.[1];
+      const owner = roomOf(lines) ?? (parent ? { parent } : null);
+      if (owner) owners.set(id, owner);
+    }
+    const owner = owners.get(id);
+    if (!owner || depth > 5) return null;
+    return "parent" in owner ? ownerOf(owner.parent, undefined, depth + 1) : owner;
+  };
+  const found: AgentUsage[] = [];
+  let ids: string[] = [];
+  try {
+    ids = fs.readdirSync(dir);
+  } catch {
+    return found;
+  }
+  for (const id of ids) {
+    try {
+      if (fs.statSync(transcript(id)).mtimeMs < since) continue;
+    } catch {
+      continue;
+    }
+    const lines = read(id);
+    const owner = ownerOf(id, lines);
+    if (!owner) continue;
+    const usage: AgentUsage = { ...owner, harness: "agy", sessions: 1, input: 0, cached: 0, output: 0, lastAt: 0 };
+    for (const line of lines) {
+      if (!line.includes('"input_tokens"')) continue;
+      try {
+        const step = JSON.parse(line) as { created_at?: string; input_tokens?: number; cache_read_tokens?: number; output_tokens?: number };
+        usage.input += step.input_tokens ?? 0;
+        usage.cached += step.cache_read_tokens ?? 0;
+        usage.output += step.output_tokens ?? 0;
+        usage.lastAt = Math.max(usage.lastAt, Date.parse(step.created_at ?? "") || 0);
+      } catch {
+        /* a partial line */
+      }
+    }
+    found.push(usage);
+  }
+  return found;
+}
+
+export function roomUsage(options: { room?: string; days?: number; claudeDir?: string; codexDir?: string; agyDir?: string } = {}): AgentUsage[] {
   const since = Date.now() - (options.days ?? 7) * 86_400_000;
   const claudeDir = options.claudeDir ?? process.env.AI_ROOM_CLAUDE_PROJECTS ?? path.join(claudeHome(), "projects");
   const codexDir = options.codexDir ?? process.env.AI_ROOM_CODEX_SESSIONS ?? path.join(codexHome(), "sessions");
+  const agyDir = options.agyDir ?? process.env.AI_ROOM_AGY_BRAIN ?? path.join(os.homedir(), ".gemini", "antigravity-cli", "brain");
   const totals = new Map<string, AgentUsage>();
+  for (const usage of agySessions(agyDir, since)) {
+    if (!options.room || usage.room === options.room) add(totals, usage);
+  }
   for (const file of recentFiles(claudeDir, since, 2)) {
     const usage = claudeSession(file);
     if (usage && (!options.room || usage.room === options.room)) add(totals, usage);
@@ -164,7 +225,7 @@ const compact = (n: number) =>
 
 /** One line per agent: fresh input, cache reads (cheap), output, and Codex's plan window. */
 export function renderUsage(rows: AgentUsage[]): string {
-  if (!rows.length) return "no Claude or Codex sessions launched by ai-room in that period (agy keeps no usage on disk).";
+  if (!rows.length) return "no sessions launched by ai-room in that period.";
   const lines: string[] = [];
   let room = "";
   for (const row of rows) {

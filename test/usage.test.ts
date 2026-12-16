@@ -34,15 +34,33 @@ describe("token usage per room", () => {
         line({ timestamp: "2026-10-19T10:02:00Z", payload: { type: "token_count", info: { total_token_usage: { input_tokens: 500, cached_input_tokens: 400, output_tokens: 30 } }, rate_limits: null } }),
       ].join("\n")
     );
+
+    const agy = (id: string, lines: string[]) => {
+      const logs = path.join(dir, "agy", id, ".system_generated", "logs");
+      fs.mkdirSync(logs, { recursive: true });
+      fs.writeFileSync(path.join(logs, "transcript.jsonl"), lines.join("\n"));
+    };
+    const parent = "da40e22f-1f6b-4054-a6e4-aaf48cd3e5bd";
+    agy(parent, [
+      `{"type":"USER_INPUT","content":"${join("r", "agy")}"}`,
+      line({ type: "PLANNER_RESPONSE", created_at: "2026-10-19T10:03:00Z", input_tokens: 10, cache_read_tokens: 100, output_tokens: 1 }),
+    ]);
+    agy("de858554-4069-4a0e-8621-bd6c8864324b", [
+      line({ type: "SYSTEM_MESSAGE", content: `[Message] sender=${parent} content=Investigate` }),
+      line({ type: "PLANNER_RESPONSE", input_tokens: 20, cache_read_tokens: 200, output_tokens: 2 }),
+    ]);
+    agy("11111111-4069-4a0e-8621-bd6c8864324b", [line({ type: "USER_INPUT", content: "fix the build" }), line({ input_tokens: 999 })]);
   });
 
   afterAll(() => fs.rmSync(dir, { recursive: true, force: true }));
 
   it("adds up each launched agent's sessions and ignores the rest", () => {
-    const rows = roomUsage({ claudeDir: path.join(dir, "claude"), codexDir: path.join(dir, "codex"), days: 1 });
+    const rows = roomUsage({ claudeDir: path.join(dir, "claude"), codexDir: path.join(dir, "codex"), agyDir: path.join(dir, "agy"), days: 1 });
     expect(rows.find((r) => r.agent === "claude-2")).toMatchObject({ room: "r", input: 120, cached: 3000, output: 12, sessions: 1 });
     expect(rows.find((r) => r.agent === "codex")).toMatchObject({ input: 100, cached: 400, output: 30, planUsedPercent: 42, planWindowMinutes: 300 });
-    expect(rows).toHaveLength(2);
+    // Its subagent's tokens are its own.
+    expect(rows.find((r) => r.agent === "agy")).toMatchObject({ room: "r", input: 30, cached: 300, output: 3, sessions: 2 });
+    expect(rows).toHaveLength(3);
     expect(renderUsage(rows)).toMatch(/codex .* plan 42% of 5h/);
   });
 });

@@ -50,6 +50,19 @@ export function readPane(text: string): LiveReading {
   return { state: "quiet" };
 }
 
+/**
+ * How long until agy's plan has quota again, when its last turn ended on that
+ * error. An error above a newer prompt is an old one.
+ */
+export function quotaResetMs(text: string): number | null {
+  const flat = text.replace(/\s+/g, " ");
+  const last = flat.slice(Math.max(0, flat.lastIndexOf("> ai-room")));
+  const match = /quota reached\..*?Resets in (?:(\d+)h)?(?:(\d+)m)?(?:(\d+)s)?/i.exec(last);
+  if (!match) return null;
+  const [h, m, s] = match.slice(1).map((part) => Number(part ?? 0));
+  return ((h * 60 + m) * 60 + s) * 1000 || null;
+}
+
 /** Remembers when each pane last changed, so a still pane can say for how long. */
 export class LiveTracker {
   private readonly seen = new Map<string, { hash: string; changedAt: number }>();
