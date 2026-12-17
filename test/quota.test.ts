@@ -267,6 +267,15 @@ it("sees a compaction in each harness's log", () => {
   write("agy/s.jsonl", "agy", { input_tokens: 10, cache_read_tokens: 300 }, { type: "CHECKPOINT" });
   const sizes = recentContexts(0, { claudeDir: path.join(root, "claude"), codexDir: path.join(root, "codex"), agyDir: path.join(root, "agy") });
   expect(Object.fromEntries(sizes.map((size) => [size.agent, size.tokens]))).toEqual({ claude: 45, codex: 33, agy: 1 });
+  fs.writeFileSync(
+    path.join(root, "claude/p/restarted.jsonl"),
+    [
+      { message: { content: [{ type: "tool_use", name: "mcp__ai-room__room_idle", input: { room: "r", agent: "claude" } }] } },
+      { message: { usage: { input_tokens: 77 } } },
+    ].map((line) => JSON.stringify(line)).join("\n")
+  );
+  fs.utimesSync(path.join(root, "claude/p/s.jsonl"), 1, 1);
+  expect(recentContexts(0, { claudeDir: path.join(root, "claude"), codexDir: path.join(root, "codex"), agyDir: path.join(root, "agy") }).find((size) => size.agent === "claude")?.tokens).toBe(77);
   fs.rmSync(root, { recursive: true });
 });
 

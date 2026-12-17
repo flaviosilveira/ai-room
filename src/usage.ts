@@ -59,6 +59,17 @@ function roomOf(lines: string[]): { room: string; agent: string } | null {
   return null;
 }
 
+/** A conversation started over in the same pane has no launch prompt; its first call to the room says whose it is. */
+function speakerOf(lines: string[]): { room: string; agent: string } | null {
+  for (const line of lines) {
+    const input = /"name":"mcp__ai-room__room_(?:join|idle|send|set_status)","input":(\{[^}]*)/.exec(line)?.[1] ?? "";
+    const room = /"room":"([^"]+)"/.exec(input)?.[1];
+    const agent = /"agent":"([^"]+)"/.exec(input)?.[1];
+    if (room && agent) return { room, agent };
+  }
+  return null;
+}
+
 function add(totals: Map<string, AgentUsage>, entry: AgentUsage): void {
   const key = JSON.stringify([entry.room, entry.agent, entry.harness]);
   const current = totals.get(key);
@@ -233,7 +244,8 @@ export interface ContextSize {
 }
 
 const HEAD_BYTES = 256 * 1024;
-const TAIL_BYTES = 512 * 1024;
+/** A compaction alone can write 400 KB after the last step. */
+const TAIL_BYTES = 1024 * 1024;
 
 /** Both ends of a log; the launch prompt is in the first, the latest step in the second. */
 function ends(file: string): { head: string[]; tail: string[] } {
@@ -309,7 +321,7 @@ export function recentContexts(since: number, dirs: { claudeDir?: string; codexD
   for (const file of [...recentFiles(claudeDir, since, 2), ...recentFiles(codexDir, since, 4), ...recentFiles(agyDir, since, 4)]) {
     try {
       const { head, tail } = ends(file);
-      const owner = roomOf(head);
+      const owner = roomOf(head) ?? speakerOf([...head, ...tail]);
       const tokens = owner && tail.reverse().map(contextOf).find(Boolean);
       if (!owner || !tokens) continue;
       const key = JSON.stringify([owner.room, owner.agent]);
