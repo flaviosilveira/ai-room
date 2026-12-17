@@ -201,7 +201,7 @@ ${C.bold}Commands${C.reset}
   ${C.bold}/approve${C.reset}           apply the lead's proposed change to the team and launch who joins
   ${C.bold}/allow [n…|all]${C.reset}    list what agents were stopped from doing; allow those requests once
   ${C.bold}/deny <n…|all>${C.reset}     refuse them
-  ${C.bold}/mandate [on|off]${C.reset}   on by itself when you say yes to a [PLAN]: the room goes to the end, asking only for production, secrets and pushes to main
+  ${C.bold}/mandate [off]${C.reset}      the room goes to the end and merges its own PRs, asking only for other production changes, secrets and pushes to main; a yes to a [PLAN] turns it on too
   ${C.bold}/skills [filter]${C.reset}    project, user and plugin skills (Tab completes after /)
   ${C.bold}/<skill> @agent text${C.reset}  ask an agent to run a skill (no @: ask the room)
   ${C.bold}/detach${C.reset}            detach from the workspace (agents and room keep running)
@@ -1084,21 +1084,12 @@ export async function runConsole(
           void Promise.all([import("./store.js"), import("./db/index.js")]).then(([store, dbModule]) => {
             const db = dbModule.openDb();
             try {
-              const on = rest[0]?.toLowerCase();
-              if (on === "on" || on === "off") {
-                store.setRoomMandate(db, room, on === "on");
-                store.roomSend(db, {
-                  room,
-                  agent: "human",
-                  origin: "human",
-                  message: on === "on"
-                    ? "[MANDATE ON] The plan is approved: carry it to the end without asking me. Only production changes, secrets and pushes to main still wait for me; for anything else decide, note it as [DECISION], and keep going."
-                    : "[MANDATE OFF] Ask me again before what is not routine.",
-                });
+              const word = rest[0]?.toLowerCase() ?? "on";
+              if (word === "on" || word === "off") {
+                store.typeMandate(db, room, word === "on");
                 wakeRoom();
               }
-              const current = store.roomCharter(db, room)?.mandate ?? false;
-              emit(rl, `${C.dim}mandate ${current ? "on" : "off"}${on ? "" : " · /mandate on|off"}${C.reset}`);
+              emit(rl, `${C.dim}mandate ${store.roomMandate(db, room) ? "on" : "off"} · /mandate · /mandate off · /mandate status${C.reset}`);
             } finally {
               db.close();
             }

@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { openDb } from "../src/db/index.js";
-import { expireQuestions, openQuestions, questionProblem, roomCharter, roomHistory, roomJoin, roomSend } from "../src/store.js";
+import { requestApproval } from "../src/approvals.js";
+import { watchPr } from "../src/prwatch.js";
+import { expireQuestions, openQuestions, questionProblem, roomCharter, roomHistory, setRoomMandate, typeMandate, roomJoin, roomSend } from "../src/store.js";
 import { tmuxConfig } from "../src/session.js";
 
 describe("questions for the human", () => {
@@ -156,6 +158,35 @@ describe("a plain yes to the plan", () => {
     plan(2);
     expect(roomCharter(db, "r")?.mandate).toBe(false);
     db.close();
+  });
+});
+
+describe("merging under a mandate", () => {
+  const merge = "gh pr merge 12 --repo o/r --squash --match-head-commit 43ba6495";
+  const answer = (mandate: "plan" | "typed" | null, action: string) => {
+    const db = openDb(":memory:");
+    roomJoin(db, { room: "r", agent: "human" });
+    roomJoin(db, { room: "r", agent: "claude", role: "lead" });
+    watchPr(db, { room: "r", agent: "claude", repo: "o/r", number: 12 });
+    if (mandate === "typed") typeMandate(db, "r", true);
+    else setRoomMandate(db, "r", mandate);
+    const { status } = requestApproval(db, { room: "r", agent: "claude", action, tier: "human" });
+    db.close();
+    return status;
+  };
+
+  it("covers the room's own pull requests, and the break glass only when typed", () => {
+    expect(answer(null, merge)).toBe("pending");
+    expect(answer("plan", merge)).toBe("allowed");
+    expect(answer("plan", `${merge} --admin`)).toBe("pending");
+    expect(answer("typed", `rtk gh pr merge 12 --repo o/r --admin --squash 2>&1`)).toBe("allowed");
+  });
+
+  it("covers nothing else", () => {
+    for (const action of [
+      "gh pr merge 13 --repo o/r --squash", "gh pr merge 12 --repo o/other --squash", "gh pr merge 12 --squash",
+      `${merge} && git push origin main`, `${merge} --body "$(cat x)"`, `${merge}\ngit push origin main`, "git push origin main", "db-rw x < y.sql",
+    ]) expect([action, answer("typed", action)]).toEqual([action, "pending"]);
   });
 });
 

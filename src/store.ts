@@ -342,11 +342,11 @@ export function roomSend(
     // The yes was to the plan before this one.
     db.prepare(`UPDATE room_profiles SET mandate = 0 WHERE room = ?`).run(params.room);
   } else if (plan) {
-    setRoomMandate(db, params.room, true);
+    if (!roomMandate(db, params.room)) setRoomMandate(db, params.room, "plan");
     roomSend(db, {
       room: params.room,
       agent: "ai-room",
-      message: `[MANDATE ON] The human approved plan #${plan.n}: carry it to the end without asking. Only production changes, secrets and pushes to main still wait for them; for anything else decide, note it as [DECISION], and keep going. (/mandate off takes it back.)`,
+      message: `[MANDATE ON] The human approved plan #${plan.n}: carry it to the end without asking, merging this room's own pull requests included where the repository's rules let you: ${MERGE_FORM}. Other production changes, secrets and pushes to main still wait for them; for anything else decide, note it as [DECISION], and keep going. (/mandate off takes it back.)`,
     });
   }
 
@@ -1387,18 +1387,40 @@ export function roomCharter(
     tools: parseJson<ToolDeclaration[]>(row.tools, []),
     roster: parseJson<RosterEntry[]>(row.roster, []),
     proposal: parseJson<Proposal | null>(row.proposal, null),
-    mandate: row.mandate === 1,
+    mandate: row.mandate > 0,
   };
 }
 
 /** Only the human sets it, from the console or by approving a plan: an agent cannot hand itself a mandate. */
-export function setRoomMandate(db: Database.Database, room: string, on: boolean): void {
+export type Mandate = "plan" | "typed";
+
+export function roomMandate(db: Database.Database, room: string): Mandate | null {
+  const row = db.prepare(`SELECT mandate FROM room_profiles WHERE room = ?`).get(room) as { mandate: number } | undefined;
+  return row?.mandate === 2 ? "typed" : row?.mandate ? "plan" : null;
+}
+
+const MERGE_FORM = "`gh pr merge <number> --repo <owner/name> --squash --match-head-commit <sha>`, alone in its command";
+
+/** Turns the mandate on or off as the human typed it, and tells the room. */
+export function typeMandate(db: Database.Database, room: string, on: boolean): void {
+  setRoomMandate(db, room, on ? "typed" : null);
+  roomSend(db, {
+    room,
+    agent: "human",
+    origin: "human",
+    message: on
+      ? `[MANDATE ON] Carry the work to the end without asking me, merging this room's own pull requests included: ${MERGE_FORM}, once its checks are green and the findings answered. Add --admin only where I told you in this room to use the break glass. Other production changes, secrets and pushes to main still wait for me; for anything else decide, note it as [DECISION], and keep going.`
+      : "[MANDATE OFF] Ask me again before what is not routine.",
+  });
+}
+
+export function setRoomMandate(db: Database.Database, room: string, mandate: Mandate | null): void {
   ensureRoom(db, room, false, "No such room.");
   const now = Date.now();
   db.prepare(
     `INSERT INTO room_profiles (room, mandate, created_at, updated_at) VALUES (?, ?, ?, ?)
      ON CONFLICT(room) DO UPDATE SET mandate = excluded.mandate, updated_at = excluded.updated_at`
-  ).run(room, on ? 1 : 0, now, now);
+  ).run(room, mandate === "typed" ? 2 : mandate ? 1 : 0, now, now);
 }
 
 /**

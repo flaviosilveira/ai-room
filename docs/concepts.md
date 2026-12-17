@@ -151,7 +151,7 @@ after `/` completes them:
 | `/file <path>` | Attaches a file (png, jpeg, gif, webp, pdf or text) |
 | `/panes` · `/hide <pane>` · `/show <pane>` | Lists, hides and shows workspace panes |
 | `/remove <agent>` · `/add <agent> [role]` | Takes an agent out · brings one in |
-| `/mandate [on\|off]` | Under a mandate the room goes to the end, asking only for production, secrets and pushes to main. A plain yes to a `[PLAN]` question turns it on; a yes with conditions does not, and the next plan turns it off |
+| `/mandate [off]` | The room goes to the end and merges the pull requests it follows, asking only for other production changes, secrets and pushes to main. A plain yes to a `[PLAN]` question turns it on too, without merges past branch protection (`--admin`); a yes with conditions does not, and the next plan turns it off |
 | `/fresh <agent>` | Empties an idle agent's context; it rejoins and reads the room's summary. Asks the lead to update a summary that is far behind first (`/fresh <agent> now` skips that) |
 | `/skills [filter]` · `/<skill> @agent text` | Lists skills · asks an agent to run one |
 | `/detach` | Detaches the workspace; agents and room keep running |

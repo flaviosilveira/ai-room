@@ -306,14 +306,14 @@ describe.skipIf(!hasPython)("ai-room gate", { timeout: 30_000 }, () => {
 
     const { setRoomMandate } = await import("../src/store.js");
     const db = openDb(dbPath);
-    setRoomMandate(db, "r", true);
+    setRoomMandate(db, "r", "plan");
     db.close();
     const outside = path.join(os.homedir(), "Documents", "notes-ai-room-mandate.md");
     expect(run("agy", "agy", { toolCall: { name: "write_to_file", args: { TargetFile: outside } }, workspacePaths: [dir] })?.decision).toBe("allow");
     expect(agy("git push --force-with-lease origin feat/mandate-2")).toBe("allow");
     expect(agy("git push origin master")).toBe("deny");
     const db2 = openDb(dbPath);
-    setRoomMandate(db2, "r", false);
+    setRoomMandate(db2, "r", null);
     db2.close();
   });
 

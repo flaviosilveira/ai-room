@@ -1,5 +1,5 @@
 import type Database from "better-sqlite3";
-import { roomCharter, roomLeads, roomSend } from "./store.js";
+import { roomLeads, roomMandate, roomSend } from "./store.js";
 
 /**
  * What an agent was stopped from doing, waiting for an answer. The gate hook
@@ -34,6 +34,39 @@ function reviewerFor(db: Database.Database, room: string, agent: string): string
   return teammate?.agent;
 }
 
+/** `gh pr merge` and nothing else: any word it does not know leaves the command to the human. */
+function parseMerge(action: string): { repo: string; number: number; admin: boolean } | null {
+  if (/[^\w ./=&>-]/.test(action)) return null;
+  const words = action.trim().replace(/^rtk /, "").replace(/ 2>&1$/, "").replace(/(--[\w-]+)=/g, "$1 ").split(/ +/);
+  if (words.splice(0, 3).join(" ") !== "gh pr merge") return null;
+  let repo = "";
+  let number = 0;
+  let admin = false;
+  while (words.length) {
+    const word = words.shift()!;
+    if (/^\d+$/.test(word) && !number) number = Number(word);
+    else if ((word === "--repo" || word === "-R") && !repo && /^[\w.-]+\/[\w.-]+$/.test(words[0] ?? "")) repo = words.shift()!;
+    else if (word === "--match-head-commit" && /^[0-9a-f]{7,40}$/.test(words[0] ?? "")) words.shift();
+    else if (word === "--admin") admin = true;
+    else if (!["--squash", "--merge", "--rebase", "--auto", "--delete-branch", "-s", "-m", "-r", "-d"].includes(word)) return null;
+  }
+  return number && repo ? { repo, number, admin } : null;
+}
+
+/**
+ * A merge the human's mandate covers: that one command alone, on a pull request
+ * this room follows. Past branch protection only when the human typed /mandate
+ * themselves; a yes to a plan does not say that much.
+ */
+function mandatedMerge(db: Database.Database, room: string, action: string): boolean {
+  const mandate = roomMandate(db, room);
+  const merge = mandate && parseMerge(action);
+  if (!merge || (merge.admin && mandate !== "typed")) return false;
+  return Boolean(
+    db.prepare("SELECT 1 FROM pr_watches WHERE room = ? AND lower(repo) = lower(?) AND number = ?").get(room, merge.repo, merge.number)
+  );
+}
+
 const COLUMNS = "id, room, agent, action, reason, tier, status, decided_by as decidedBy, created_at as createdAt";
 
 export function requestApproval(
@@ -57,7 +90,7 @@ export function requestApproval(
     if (previous) db.prepare("UPDATE approvals SET status = 'used' WHERE id = ?").run(previous.id);
 
     // The human approved the plan; what a lead could allow goes through on its own.
-    if (tier === "lead" && roomCharter(db, params.room)?.mandate) {
+    if ((tier === "lead" && roomMandate(db, params.room)) || mandatedMerge(db, params.room, params.action)) {
       const id = Number(
         db.prepare("INSERT INTO approvals (room, agent, action, reason, tier, status, decided_by, created_at, decided_at) VALUES (?, ?, ?, ?, ?, 'used', 'mandate', ?, ?)")
           .run(params.room, params.agent, params.action, params.reason ?? null, tier, Date.now(), Date.now()).lastInsertRowid
