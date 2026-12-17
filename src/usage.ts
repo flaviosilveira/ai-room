@@ -281,14 +281,22 @@ export function codexPlan(dir?: string): PlanReading | null {
   return used === undefined || !resetsAt ? null : { plan: "codex", left: 100 - used, resetAt: resetsAt * 1000 };
 }
 
+/** Claude's own marker says how much is left; agy's does not, so any size will do. */
+const COMPACTED = 1;
+
 function contextOf(line: string): number {
-  if (!line.includes("_tokens")) return 0;
+  if (!/_tokens|"compact_boundary"|"CHECKPOINT"/.test(line)) return 0;
   try {
     const entry = JSON.parse(line);
     if (entry.isSidechain) return 0;
+    if (entry.subtype === "compact_boundary") return entry.compactMetadata?.postTokens || COMPACTED;
+    if (entry.type === "CHECKPOINT") return COMPACTED;
     const claude = entry.message?.usage;
     if (claude) return (claude.input_tokens ?? 0) + (claude.cache_read_input_tokens ?? 0) + (claude.cache_creation_input_tokens ?? 0);
-    return entry.payload?.info?.last_token_usage?.input_tokens ?? (entry.input_tokens ?? 0) + (entry.cache_read_tokens ?? 0);
+    const codex = entry.payload?.info?.last_token_usage;
+    // Right after compacting, codex counts no input yet.
+    if (codex) return codex.input_tokens || codex.total_tokens || 0;
+    return (entry.input_tokens ?? 0) + (entry.cache_read_tokens ?? 0);
   } catch {
     return 0;
   }

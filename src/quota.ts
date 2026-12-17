@@ -4,8 +4,8 @@ import path from "node:path";
 import type Database from "better-sqlite3";
 import { harnessFor } from "./invite.js";
 import { readPane } from "./live.js";
-import { workspaceName, type AgentPane } from "./session.js";
-import { outOfQuota, paneWakeId, reachableAgent, roomSend } from "./store.js";
+import { typeCommand, workspaceName, type AgentPane } from "./session.js";
+import { idleParticipantsWithUnread, outOfQuota, paneWakeId, reachableAgent, roomSend } from "./store.js";
 import { codexPlan, recentContexts, type ContextSize, type PlanReading } from "./usage.js";
 
 /**
@@ -15,7 +15,10 @@ import { codexPlan, recentContexts, type ContextSize, type PlanReading } from ".
  */
 
 export const QUOTA_POLL_MS = 60_000;
-export const CONTEXT_WARN_TOKENS = Number(process.env.AI_ROOM_CONTEXT_WARN) || 250_000;
+/** Context an idle agent may keep, by harness. */
+export const COMPACT_AT: Record<string, number> = { claude: 200_000, codex: 200_000, agy: 150_000 };
+export const COMPACT_IDLE_MS = 10 * 60_000;
+const COMPACT_GIVE_UP_MS = 15 * 60_000;
 const LOW_PERCENT = 10;
 const SPENT_PERCENT = 5;
 const CONTEXT_EVERY_MS = 5 * 60_000;
@@ -136,7 +139,13 @@ interface Row {
   until: number;
   notice: string | null;
   low: number;
+  statusAt: number;
+  tried: number;
 }
+
+const kilo = (tokens: number) => `${Math.round(tokens / 1000)}k`;
+
+const compactPane = async (pane: AgentPane) => (pane.paneId ? typeCommand(pane.paneId, "/compact") : { ok: false });
 
 export interface QuotaMonitorOptions {
   panes: () => Promise<AgentPane[]>;
@@ -144,6 +153,7 @@ export interface QuotaMonitorOptions {
   agyUsage?: () => Promise<PlanReading[]>;
   codexPlan?: () => PlanReading | null;
   contexts?: (since: number) => ContextSize[];
+  compact?: (pane: AgentPane) => Promise<{ ok: boolean }>;
   now?: () => number;
 }
 
@@ -152,6 +162,8 @@ export class QuotaMonitor {
   private codex: PlanReading[] = [];
   private agyReadAt = Number.NEGATIVE_INFINITY;
   private contextsReadAt = Number.NEGATIVE_INFINITY;
+  private readonly sizes = new Map<string, number>();
+  private readonly compacting = new Map<string, { tokens: number; at: number }>();
   private readonly now: () => number;
 
   constructor(private readonly db: Database.Database, private readonly options: QuotaMonitorOptions) {
@@ -166,18 +178,20 @@ export class QuotaMonitor {
     const rows = this.db
       .prepare(
         `SELECT room, agent, harness, status, status_detail as detail, last_seen_at as lastSeen,
-                quota_until as until, quota_notice as notice, quota_low as low
+                quota_until as until, quota_notice as notice, quota_low as low,
+                status_updated_at as statusAt, compact_tried as tried
          FROM participants WHERE active = 1`
       )
       .all() as Row[];
-    const byPane = new Map(panes.map((pane) => [`${pane.session} ${pane.agent}`, pane.text]));
+    const byPane = new Map(panes.map((pane) => [`${pane.session} ${pane.agent}`, pane]));
     const agents = rows
       .filter((row) => !GITHUB_AND_SERVER.has(row.agent))
       .flatMap((row) => {
-        const text = byPane.get(`${workspaceName(row.room)} ${row.agent}`);
-        if (text === undefined) return [];
+        const pane = byPane.get(`${workspaceName(row.room)} ${row.agent}`);
+        if (!pane) return [];
+        const { text } = pane;
         const harness = row.harness ?? harnessFor(row.agent);
-        return [{ row, text, plan: planOf(harness, text), reading: readQuota(text, now) }];
+        return [{ row, pane, text, plan: planOf(harness, text), reading: readQuota(text, now) }];
       });
 
     const isNew = (agent: (typeof agents)[number]) => agent.reading.notice !== undefined && agent.reading.notice !== agent.row.notice;
@@ -233,9 +247,11 @@ export class QuotaMonitor {
     }
 
     if (now - this.contextsReadAt >= CONTEXT_EVERY_MS) {
-      const since = Math.max(this.contextsReadAt, now - 2 * CONTEXT_EVERY_MS);
+      // The first look covers everyone asleep since before the server started.
+      const since = Math.max(this.contextsReadAt - CONTEXT_EVERY_MS, now - ACTIVE_ROOM_MS);
       this.contextsReadAt = now;
-      this.warnContexts((this.options.contexts ?? recentContexts)(since));
+      for (const { room, agent, tokens } of (this.options.contexts ?? recentContexts)(since)) this.sizes.set(JSON.stringify([room, agent]), tokens);
+      await this.compactIdle(agents, now);
     }
   }
 
@@ -335,17 +351,41 @@ export class QuotaMonitor {
     this.say(row.room, `${row.agent} has less than ${Math.max(1, Math.ceil(left))}% of its quota left. Give long work to another agent.`, ["human"]);
   }
 
-  private warnContexts(sizes: ContextSize[]): void {
-    for (const { room, agent, tokens } of sizes) {
-      const row = this.db.prepare(`SELECT context_warned as warned FROM participants WHERE room = ? AND agent = ? AND active = 1`).get(room, agent) as
-        | { warned: number }
-        | undefined;
-      if (!row) continue;
-      const set = (warned: number) => this.db.prepare(`UPDATE participants SET context_warned = ? WHERE room = ? AND agent = ?`).run(warned, room, agent);
-      if (row.warned && tokens < CONTEXT_WARN_TOKENS * 0.6) set(0);
-      if (row.warned || tokens < CONTEXT_WARN_TOKENS) continue;
-      set(1);
-      this.say(room, `${agent} carries ${Math.round(tokens / 1000)}k tokens of context and reads all of it again on every step. Compact it or start a fresh session once this task is done.`, ["human"]);
+  /**
+   * Compacts whoever sleeps on a large context: every step it takes later would
+   * read all of it again. Agents opened before the limits in `agentEnv`, and
+   * codex, only shrink this way.
+   */
+  private async compactIdle(agents: { row: Row; pane: AgentPane }[], now: number): Promise<void> {
+    for (const { row, pane } of agents) {
+      const key = JSON.stringify([row.room, row.agent]);
+      const limit = COMPACT_AT[row.harness ?? harnessFor(row.agent)];
+      const tokens = this.sizes.get(key);
+      if (!tokens || !limit) continue;
+      const started = this.compacting.get(key);
+      if (tokens < limit) {
+        if (row.tried) this.set(row, { compact_tried: 0 });
+        if (started) {
+          this.compacting.delete(key);
+          this.say(row.room, `Compacted ${row.agent}, idle with ${kilo(started.tokens)} tokens of context${tokens > 1 ? `; it has ${kilo(tokens)} now` : ""}.`, ["human"]);
+        }
+        continue;
+      }
+      if (started) {
+        if (now - started.at < COMPACT_GIVE_UP_MS) continue;
+        this.compacting.delete(key);
+        this.say(row.room, `${row.agent} still carries ${kilo(tokens)} tokens of context after /compact. /fresh ${row.agent} starts it over from the room's summary.`, ["human"]);
+        continue;
+      }
+      // Tried at about this size already, maybe before a restart.
+      if (row.tried && tokens < row.tried * 1.2) continue;
+      const idleFor = now - Math.max(row.lastSeen, row.statusAt);
+      if (row.status !== "idle" || idleFor < COMPACT_IDLE_MS || idleFor > ACTIVE_ROOM_MS) continue;
+      if (pane.inUse || readPane(pane.text).state !== "quiet" || outOfQuota(this.db, row.room, row.agent, now)) continue;
+      if (idleParticipantsWithUnread(this.db, row.room, now).some((target) => target.agent === row.agent)) continue;
+      this.set(row, { compact_tried: tokens });
+      const sent = await (this.options.compact ?? compactPane)(pane);
+      if (sent.ok) this.compacting.set(key, { tokens, at: now });
     }
   }
 

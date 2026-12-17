@@ -11,7 +11,7 @@ describe("starting an agent over with an empty context", () => {
   let did: string[];
   const pane: FreshPane = {
     text: () => screen,
-    clear: () => (did.push("/clear"), (screen = "❯ "), { ok: true }),
+    clear: async () => (did.push("/clear"), (screen = "❯ "), { ok: true }),
     paste: (text) => (did.push(text), { ok: true }),
     wait: async () => {},
   };

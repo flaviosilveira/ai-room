@@ -516,13 +516,13 @@ export function pasteIntoPane(paneId: string, text: string): { ok: boolean; erro
  * Types a slash command, which a paste would not always run as one. Ctrl-U
  * first: anything left in the composer would turn it into a message.
  */
-export function typeCommand(paneId: string, command: string): { ok: boolean; error?: string } {
+export async function typeCommand(paneId: string, command: string): Promise<{ ok: boolean; error?: string }> {
   if (!tmuxBin()) return { ok: false, error: "tmux is not installed where this process can see it" };
   for (const keys of [["C-u"], ["-l", command], ["Enter"]]) {
     const sent = run(...tmuxArgv(["send-keys", "-t", paneId, ...keys]));
     if (!sent.ok) return { ok: false, error: `tmux send-keys failed: ${sent.error}` };
     // The command menu opens as it is typed, and Enter picks from it.
-    spawnSync("sleep", ["0.5"]);
+    await new Promise((resolve) => setTimeout(resolve, 500));
   }
   return { ok: true };
 }
@@ -553,6 +553,17 @@ export interface AgentPane {
   session: string;
   agent: string;
   text: string;
+  paneId?: string;
+  /** Someone is typing in it or reading it, so nothing may be typed for them. */
+  inUse?: boolean;
+}
+
+const ANSI = /\x1b\[[0-9;]*m/g;
+
+/** Text in the composer that a person left there; the harness's own suggestions are dimmed. */
+export function hasDraft(screen: string): boolean {
+  const composer = screen.split("\n").filter((line) => /^\s*[>❯›](\s|$)/.test(line.replace(ANSI, ""))).pop();
+  return Boolean(composer?.replace(/\x1b\[(?:0;)?2m.*?(?:\x1b\[(?:0|22)?m|$)/g, "").replace(ANSI, "").replace(/^\s*[>❯›]/, "").trim());
 }
 
 /** What every agent's pane shows right now, read without holding the server. */
@@ -560,11 +571,13 @@ export async function agentPanes(): Promise<AgentPane[]> {
   if (!tmuxBin()) return [];
   const tmux = (args: string[]) =>
     new Promise<string>((resolve) => execFile(...tmuxArgv(args), { timeout: 5_000 }, (error, stdout) => resolve(error ? "" : stdout)));
-  const listed = await tmux(["list-panes", "-a", "-F", `#{session_name} #{pane_id} #{${PANE_TAG}}`]);
+  const listed = await tmux(["list-panes", "-a", "-F", `#{session_name} #{pane_id} #{pane_in_mode} #{${PANE_TAG}}`]);
   const panes: AgentPane[] = [];
   for (const line of listed.split("\n")) {
-    const [, session, paneId, agent] = /^(airoom-\S+) (%\d+) (\S+)$/.exec(line.trim()) ?? [];
-    if (session) panes.push({ session, agent, text: await tmux(["capture-pane", "-p", "-J", "-t", paneId]) });
+    const [, session, paneId, inMode, agent] = /^(airoom-\S+) (%\d+) (\d) (\S+)$/.exec(line.trim()) ?? [];
+    if (!session) continue;
+    const screen = await tmux(["capture-pane", "-p", "-e", "-J", "-t", paneId]);
+    panes.push({ session, agent, paneId, text: screen.replace(ANSI, ""), inUse: inMode !== "0" || hasDraft(screen) });
   }
   return panes;
 }

@@ -279,6 +279,8 @@ They fill only what a **new** room was not given; flags always win, an existing 
 
 Every step reads an agent's whole context again, so ai-room has Claude compact at 200k tokens and AGY at 150k. Set `CLAUDE_CODE_AUTO_COMPACT_WINDOW` (tokens) or `AGY_CLI_AUTO_COMPACT_OVERRIDE` (`150K`) in `env` or in your shell for another limit. Codex keeps its own.
 
+An agent idle for 10 minutes above its limit (200k for Claude and Codex, 150k for AGY) is compacted by the server, which types `/compact` in its pane and says so in the room. It waits while the pane holds a draft, a question or unread work.
+
 Known presets: `graphify`, [`grill-me` and `grill-with-docs`](https://github.com/mattpocock/skills), [`rtk`](https://github.com/rtk-ai/rtk) and [`ponytail`](https://github.com/DietrichGebert/ponytail). `ai-room open` says which declared tools this machine lacks and how to install them; the room opens anyway.
 
 ## Typical Workflow

@@ -23,7 +23,7 @@ export interface FreshResult {
 
 export interface FreshPane {
   text: () => string | null;
-  clear: () => { ok: boolean; error?: string };
+  clear: () => Promise<{ ok: boolean; error?: string }>;
   paste: (text: string) => { ok: boolean; error?: string };
   wait: (ms: number) => Promise<void>;
 }
@@ -85,11 +85,11 @@ export async function freshAgent(
   }
 
   const before = pane.text();
-  const cleared = pane.clear();
+  const cleared = await pane.clear();
   if (!cleared.ok) return { ok: false, detail: cleared.error ?? "could not type into the pane" };
   // Nothing may wake it between the two steps: the new conversation does not know the room yet.
   roomSetStatus(db, { room, agent, status: "working", detail: "starting a fresh conversation" });
-  db.prepare(`UPDATE participants SET context_warned = 0 WHERE room = ? AND agent = ?`).run(room, agent);
+  db.prepare(`UPDATE participants SET compact_tried = 0 WHERE room = ? AND agent = ?`).run(room, agent);
   let last = before;
   for (let waited = 0; waited < SETTLE_MS; waited += 1_000) {
     await pane.wait(1_000);

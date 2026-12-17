@@ -5,7 +5,7 @@ import path from "node:path";
 import type Database from "better-sqlite3";
 import { openDb } from "../src/db/index.js";
 import { QuotaMonitor, parseAgyUsage, quotaNote, readQuota } from "../src/quota.js";
-import { workspaceName } from "../src/session.js";
+import { hasDraft, workspaceName } from "../src/session.js";
 import { roomHistory, roomIdle, roomJoin, roomSend, roomSetStatus, roomWho } from "../src/store.js";
 import { codexPlan, recentContexts, type ContextSize, type PlanReading } from "../src/usage.js";
 import { WakeService } from "../src/wake.js";
@@ -188,18 +188,86 @@ describe("the quota monitor", () => {
     expect(said().map((m) => [m.to, m.content])).toEqual([[["human"], "agy has less than 8% of its quota left. Give long work to another agent."]]);
   });
 
-  it("warns once about a context that keeps growing, and again after it was compacted", async () => {
-    const step = async (tokens: number) => {
-      contexts = [{ room: "r", agent: "agy", tokens }];
-      now += 5 * 60_000;
+  describe("a large context", () => {
+    let compacted: string[];
+    let inUse: boolean;
+    const step = async (tokens: number, minutes = 5, agent = "claude") => {
+      contexts = [{ room: "r", agent, tokens }];
+      now += minutes * 60_000;
       await monitor.check();
     };
-    for (const tokens of [200_000, 260_000, 300_000]) await step(tokens);
-    expect(said()).toHaveLength(1);
-    expect(said()[0].to).toEqual(["human"]);
-    for (const tokens of [60_000, 280_000]) await step(tokens);
-    expect(said()).toHaveLength(2);
+    beforeEach(() => {
+      compacted = [];
+      inUse = false;
+      screens["r/claude"] = `● done\n${RULE}\n❯ \n${RULE}`;
+      monitor = new QuotaMonitor(db, {
+        panes: async () => Object.entries(screens).map(([key, text]) => ({ session: workspaceName("r"), agent: key.split("/")[1], text, inUse })),
+        contexts: () => contexts,
+        codexPlan: () => null,
+        compact: async (pane) => (compacted.push(pane.agent), { ok: true }),
+        onMessage: () => {},
+        now: () => now,
+      });
+    });
+
+    it("is compacted once the agent has been idle for a while, and says so", async () => {
+      await step(312_000);
+      expect(compacted).toEqual([]);
+      await step(312_000, 6);
+      await step(312_000);
+      expect(compacted).toEqual(["claude"]);
+      expect(said()).toEqual([]);
+      await step(120_000);
+      expect(said().map((m) => [m.to, m.content])).toEqual([[["human"], "Compacted claude, idle with 312k tokens of context; it has 120k now."]]);
+      await step(230_000);
+      expect(compacted).toHaveLength(2);
+    });
+
+    it("is reported once when compacting did not help", async () => {
+      for (let i = 0; i < 9; i += 1) await step(312_000);
+      expect(compacted).toHaveLength(1);
+      expect(said()).toHaveLength(1);
+      expect(said()[0].content).toContain("/fresh claude");
+    });
+
+    it("is left alone while the pane is in use, asking or busy, or the agent has work", async () => {
+      inUse = true;
+      await step(312_000, 15);
+      inUse = false;
+      screens["r/claude"] = " Do you want to proceed?\n ❯ 1. Yes";
+      await step(312_000);
+      screens["r/claude"] = "✻ Baking… (2m · esc to interrupt)\n❯ ";
+      await step(312_000);
+      screens["r/claude"] = "❯ ";
+      roomSend(db, { room: "r", agent: "agy", message: "check this", to: ["claude"] });
+      await step(312_000);
+      roomSetStatus(db, { room: "r", agent: "claude", status: "working" });
+      await step(312_000, 15);
+      expect(compacted).toEqual([]);
+    });
   });
+});
+
+it("tells a person's draft from the harness's suggestion", () => {
+  expect(hasDraft("\x1b[39m❯\u00a0 \x1b[2m#1 b\x1b[0m")).toBe(false);
+  expect(hasDraft("\x1b[1m›\x1b[0m\x1b[48;2;30;30;30m \x1b[2mAsk Codex to do anything\x1b[0m\x1b[48;2;30;30;30m")).toBe(false);
+  expect(hasDraft("\x1b[38;5;69m>\x1b[39m")).toBe(false);
+  expect(hasDraft("\x1b[39m❯\u00a0wait, also check")).toBe(true);
+  expect(hasDraft("\x1b[1m›\x1b[0m\x1b[48;2;30;30;30m fix it\x1b[0m")).toBe(true);
+});
+
+it("sees a compaction in each harness's log", () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "airoom-compact-"));
+  const write = (file: string, agent: string, ...lines: object[]) => {
+    fs.mkdirSync(path.dirname(path.join(root, file)), { recursive: true });
+    fs.writeFileSync(path.join(root, file), [{ content: `Join the ai-room "r" as agent "${agent}" by calling` }, ...lines].map((line) => JSON.stringify(line)).join("\n"));
+  };
+  write("claude/p/s.jsonl", "claude", { message: { usage: { input_tokens: 300 } } }, { type: "system", subtype: "compact_boundary", compactMetadata: { postTokens: 45 } });
+  write("codex/s.jsonl", "codex", { payload: { info: { last_token_usage: { input_tokens: 200 } } } }, { payload: { info: { last_token_usage: { input_tokens: 0, total_tokens: 33 } } } });
+  write("agy/s.jsonl", "agy", { input_tokens: 10, cache_read_tokens: 300 }, { type: "CHECKPOINT" });
+  const sizes = recentContexts(0, { claudeDir: path.join(root, "claude"), codexDir: path.join(root, "codex"), agyDir: path.join(root, "agy") });
+  expect(Object.fromEntries(sizes.map((size) => [size.agent, size.tokens]))).toEqual({ claude: 45, codex: 33, agy: 1 });
+  fs.rmSync(root, { recursive: true });
 });
 
 it("reads the latest context of each harness from its log", () => {
