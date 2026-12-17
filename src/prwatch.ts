@@ -230,8 +230,12 @@ export async function pollPrWatches(
     };
 
     if (done) {
-      if (!before || describeChange(before, after).length) send(`${label} is ${after.state}; no longer watching it.`, [watch.agent]);
       unwatchPr(db, watch);
+      const last = after.state === "MERGED" && !listPrWatches(db, watch.room).length;
+      const closing = last
+        ? "\nThat was the room's last open PR. If the plan is delivered, check it, tell the human in a few lines what was delivered and what is left for them, and suggest closing the room. Otherwise go on with the next step."
+        : "";
+      if (!before || describeChange(before, after).length) send(`${label} is ${after.state}; no longer watching it.${closing}`, [watch.agent]);
       continue;
     }
 

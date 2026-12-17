@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { openDb } from "../src/db/index.js";
-import { expireQuestions, openQuestions, roomHistory, roomJoin, roomSend } from "../src/store.js";
+import { expireQuestions, openQuestions, questionProblem, roomCharter, roomHistory, roomJoin, roomSend } from "../src/store.js";
 import { tmuxConfig } from "../src/session.js";
 
 describe("questions for the human", () => {
@@ -73,17 +73,88 @@ describe("questions for the human", () => {
   });
 });
 
-describe("a question with its own deadline", () => {
-  it("closes when the deadline passes and tells the asker to go ahead", () => {
+describe("a question the lead can go ahead on", () => {
+  const at = (hour: number, minute = 0) => new Date(2026, 11, 17, hour, minute).getTime();
+  const setup = (asked: number) => {
     const db = openDb(":memory:");
     roomJoin(db, { room: "r", agent: "human" });
     roomJoin(db, { room: "r", agent: "claude", role: "lead" });
-    roomSend(db, { room: "r", agent: "claude", message: "[FOR YOU #1] Rename the column? Recommendation: yes. If no answer in 2h, I go with it.", to: ["human"] });
-    roomSend(db, { room: "r", agent: "claude", message: "[FOR YOU #2] Drop the old table?", to: ["human"] });
-    expect(expireQuestions(db, Date.now() + 3_600_000)).toEqual([]);
-    expect(expireQuestions(db, Date.now() + 3 * 3_600_000)).toEqual(["r"]);
-    expect(openQuestions(db, "r").map((q) => q.n)).toEqual([2]);
-    expect(roomHistory(db, { room: "r" }).at(-1)).toMatchObject({ agent: "ai-room", content: expect.stringContaining("[CLOSED #1]") });
+    const ask = (message: string) => roomSend(db, { room: "r", agent: "claude", message, to: ["human"] });
+    ask("[FOR YOU #1] Rename the column? Recommendation: yes. If no answer, I go with it.");
+    ask("[FOR YOU #2] Drop the old table? Recommendation: yes. [WAITS]");
+    ask("[FOR YOU #3] Recomendo a). Sigo? Se não responder, sigo com ela.");
+    ask("[FOR YOU #4] [PLAN] Done when it ships. a) go, to the end. If no answer, I go with it?");
+    db.prepare("UPDATE messages SET created_at = ?").run(asked);
+    return db;
+  };
+
+  it("closes after half an hour by day and leaves the plan and what cannot be undone", () => {
+    const db = setup(at(14));
+    expect(expireQuestions(db, at(14, 29))).toEqual([]);
+    expect(expireQuestions(db, at(14, 30))).toEqual(["r", "r"]);
+    expect(openQuestions(db, "r", at(14, 31)).map((q) => q.n)).toEqual([2, 4]);
+    db.close();
+  });
+
+  it("closes at once at night, unless the human is around", () => {
+    const db = setup(at(3));
+    roomSend(db, { room: "r", agent: "human", origin: "human", message: "/who" });
+    db.prepare("UPDATE messages SET created_at = ? WHERE agent = 'human'").run(at(2, 50));
+    expect(expireQuestions(db, at(3, 1))).toEqual([]);
+    db.prepare("UPDATE messages SET created_at = ? WHERE agent = 'human'").run(at(1));
+    expect(expireQuestions(db, at(3, 1))).toEqual(["r", "r"]);
+    db.close();
+    const morning = setup(at(8));
+    expect(expireQuestions(morning, at(8, 1))).toEqual([]);
+    morning.close();
+  });
+
+  it("has to say what happens without an answer", () => {
+    expect(questionProblem("[FOR YOU #1] Ship it? Recommendation: yes.")).toContain("[WAITS]");
+    for (const ok of ["[FOR YOU #1] Ship it? [WAITS]", "[FOR YOU #1] Ship it? Sem resposta, sigo.", "[FOR YOU #1] [PLAN] Go?", "Is it green?", "[CLOSED #1] ok?"]) {
+      expect([ok, questionProblem(ok)]).toEqual([ok, null]);
+    }
+    expect(questionProblem("codex, what about [FOR YOU #1]?", ["codex"])).toBeNull();
+  });
+});
+
+describe("a plain yes to the plan", () => {
+  const mandateAfter = (answer: string, extra?: string) => {
+    const db = openDb(":memory:");
+    roomJoin(db, { room: "r", agent: "human" });
+    roomJoin(db, { room: "r", agent: "claude", role: "lead" });
+    roomSend(db, { room: "r", agent: "claude", message: "[FOR YOU #7] [PLAN] a) go, to the end b) change it. Go?", to: ["human"] });
+    if (extra) roomSend(db, { room: "r", agent: "claude", message: extra, to: ["human"] });
+    roomSend(db, { room: "r", agent: "human", origin: "human", message: answer });
+    const on = roomCharter(db, "r")?.mandate ?? false;
+    if (on) expect(roomHistory(db, { room: "r" }).at(-1)!.content).toContain("[MANDATE ON]");
+    db.close();
+    return on;
+  };
+
+  it("turns the mandate on", () => {
+    for (const yes of ["#7 a", "#7 1", "sim, pode fazer", "ok", "Pode seguir", "#7: vamos", "#6 b\n#7 a"]) expect([yes, mandateAfter(yes)]).toEqual([yes, true]);
+  });
+
+  it("does not when the yes has conditions, is not a yes, or is to something else", () => {
+    for (const no of ["#7 b", "#7 a, mas sem mexer no banco", "ok?", "#8 a", "não", "apenas o passo 1", "adiciona um teste", "#7 a cor está errada", "pode explicar melhor", "vamos ver", "ok, como fica o PR3", "1 coisa só", "/mandate", "Approved #7: git push"]) {
+      expect([no, mandateAfter(no)]).toEqual([no, false]);
+    }
+    expect(mandateAfter("sim", "[FOR YOU #8] Other one? [WAITS]")).toBe(false);
+  });
+
+  it("is never an agent's to give, and ends with the next plan", () => {
+    const db = openDb(":memory:");
+    roomJoin(db, { room: "r", agent: "claude", role: "lead" });
+    roomJoin(db, { room: "r", agent: "codex" });
+    const plan = (n: number) => roomSend(db, { room: "r", agent: "claude", message: `[FOR YOU #${n}] [PLAN] Go?`, to: ["human"] });
+    plan(1);
+    roomSend(db, { room: "r", agent: "codex", message: "#1 a" });
+    expect(roomCharter(db, "r")?.mandate ?? false).toBe(false);
+    roomSend(db, { room: "r", agent: "human", origin: "human", message: "#1 a" });
+    expect(roomCharter(db, "r")?.mandate).toBe(true);
+    plan(2);
+    expect(roomCharter(db, "r")?.mandate).toBe(false);
     db.close();
   });
 });

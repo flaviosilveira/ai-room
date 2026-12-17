@@ -19,6 +19,7 @@ import {
   roomLeave,
   roomListen,
   roomList,
+  questionProblem,
   roomSend,
   roomSetStatus,
   roomSetSummary,
@@ -97,6 +98,8 @@ export function createAiRoomServer(
       },
     },
     async ({ room, agent, message, to }) => {
+      const problem = questionProblem(message, to);
+      if (problem) throw new Error(problem);
       const result = roomSend(db, { room, agent, message, to });
       autoWatchPrs(db, { room, agent, message });
       waitRegistry.notify(room);

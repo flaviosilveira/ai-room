@@ -201,7 +201,7 @@ ${C.bold}Commands${C.reset}
   ${C.bold}/approve${C.reset}           apply the lead's proposed change to the team and launch who joins
   ${C.bold}/allow [n…|all]${C.reset}    list what agents were stopped from doing; allow those requests once
   ${C.bold}/deny <n…|all>${C.reset}     refuse them
-  ${C.bold}/mandate [on|off]${C.reset}   the plan is approved: the room goes to the end, asking only for production, secrets and pushes to main
+  ${C.bold}/mandate [on|off]${C.reset}   on by itself when you say yes to a [PLAN]: the room goes to the end, asking only for production, secrets and pushes to main
   ${C.bold}/skills [filter]${C.reset}    project, user and plugin skills (Tab completes after /)
   ${C.bold}/<skill> @agent text${C.reset}  ask an agent to run a skill (no @: ask the room)
   ${C.bold}/detach${C.reset}            detach from the workspace (agents and room keep running)

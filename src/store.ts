@@ -305,6 +305,9 @@ export function roomSend(
   ensureRoom(db, params.room, false, "Call room_join first; room_send never creates a room, so a typo cannot silently fork the conversation.");
   ensureParticipant(db, params.room, params.agent, null, false, null, false);
 
+  const plan = origin === "human" && params.agent === "human" ? approvedPlan(db, params.room, params.message) : null;
+  const newPlan = origin === "agent" && params.message.includes(PLAN) && asksHuman(params.message);
+
   const now = Date.now();
   // One message and its attachments land together or not at all: a reader
   // must never see the text without the image it refers to.
@@ -334,6 +337,18 @@ export function roomSend(
     params.room,
     params.agent
   );
+
+  if (newPlan) {
+    // The yes was to the plan before this one.
+    db.prepare(`UPDATE room_profiles SET mandate = 0 WHERE room = ?`).run(params.room);
+  } else if (plan) {
+    setRoomMandate(db, params.room, true);
+    roomSend(db, {
+      room: params.room,
+      agent: "ai-room",
+      message: `[MANDATE ON] The human approved plan #${plan.n}: carry it to the end without asking. Only production changes, secrets and pushes to main still wait for them; for anything else decide, note it as [DECISION], and keep going. (/mandate off takes it back.)`,
+    });
+  }
 
   return {
     id: Number(info.lastInsertRowid),
@@ -1026,32 +1041,57 @@ const CLOSED = /\[CLOSED #(\d+)\]/g;
 /** A question nobody answered in a day is stale; if it still matters, the lead asks again. */
 const QUESTION_TTL_MS = 24 * 3_600_000;
 
+/** The console's own note about a gate request, which answers no question. */
+const NOTICE = /^(Approved|Denied) #\d+/;
+
 const numbers = (text: string, pattern: RegExp) => [...text.matchAll(pattern)].map((match) => Number(match[1]));
 
-const DEADLINE = /if no answer (?:in|within) (\d+)\s*(m|min|minutes?|h|hours?)\b/i;
+const GOES_AHEAD = /\b(?:if no answer|sem resposta|se (?:voc[eê] |vc )?n[aã]o responder)\b/i;
+const PLAN = "[PLAN]";
+const WAITS = "[WAITS]";
+const ANSWER_WINDOW_MS = 30 * 60_000;
+/** Local hours when the human sleeps and nothing is gained by waiting. */
+const NIGHT = { from: 0, to: 8 };
+/** The human may come back to a plan days later. */
+const PLAN_TTL_MS = 14 * 24 * 3_600_000;
+
+const asksHuman = (text: string) => text.includes("?") && numbers(text, QUESTION).length > 0;
+
+/** Every question says what happens without an answer, or the room stops on it for nothing. */
+export function questionProblem(message: string, to?: string[]): string | null {
+  if (!asksHuman(message) || (to?.length && !to.includes("human"))) return null;
+  if (GOES_AHEAD.test(message) || message.includes(PLAN) || message.includes(WAITS)) return null;
+  return (
+    "Not sent: say what happens if the human does not answer. If the step can be undone, give your recommendation and end with " +
+    `"If no answer, I go with it."; if it cannot (production, money, data, a message to someone outside), add ${WAITS}; if it is the plan, add ${PLAN}. Then send it again.`
+  );
+}
 
 /**
- * A question that names its own deadline ("If no answer in 2h, I go with it")
- * closes when it passes, and the asker is woken to go ahead with its
- * recommendation. Returns the rooms it wrote to.
+ * A question that says "If no answer, I go with it" closes after half an hour,
+ * or at once at night unless the human is around, and the asker is woken to go
+ * ahead with its recommendation. Returns the rooms it wrote to.
  */
 export function expireQuestions(db: Database.Database, now = Date.now()): string[] {
   const rooms = db
     .prepare("SELECT DISTINCT room FROM messages WHERE created_at > ? AND content LIKE '%[FOR YOU #%'")
     .all(now - QUESTION_TTL_MS) as { room: string }[];
   const askedAt = db.prepare("SELECT created_at FROM messages WHERE id = ?");
+  const humanAt = db.prepare("SELECT MAX(created_at) AS at FROM messages WHERE room = ? AND agent = 'human'");
+  const hour = new Date(now).getHours();
+  const night = hour >= NIGHT.from && hour < NIGHT.to;
   const touched: string[] = [];
   for (const { room } of rooms) {
     for (const question of openQuestions(db, room, now)) {
-      const deadline = question.text.match(DEADLINE);
-      if (!deadline) continue;
-      const window = Number(deadline[1]) * (deadline[2].toLowerCase().startsWith("h") ? 3_600_000 : 60_000);
+      if (!GOES_AHEAD.test(question.text) || question.text.includes(PLAN) || question.text.includes(WAITS)) continue;
       const { created_at } = askedAt.get(question.messageId) as { created_at: number };
-      if (now < created_at + window) continue;
+      const { at } = humanAt.get(room) as { at: number | null };
+      const asleep = night && now - (at ?? 0) > ANSWER_WINDOW_MS;
+      if (!asleep && now < created_at + ANSWER_WINDOW_MS) continue;
       roomSend(db, {
         room,
         agent: "ai-room",
-        message: `[CLOSED #${question.n}] No answer from the human in ${deadline[1]}${deadline[2]}: go ahead with your recommendation and say so in the room.`,
+        message: `[CLOSED #${question.n}] No answer from the human${asleep ? " and it is night" : " in 30 minutes"}: go ahead with your recommendation and say so in the room.`,
         to: [question.agent],
       });
       touched.push(room);
@@ -1066,14 +1106,14 @@ export function expireQuestions(db: Database.Database, now = Date.now()): string
  * is the only one open. The lead takes one off with [CLOSED #n] when the answer
  * came another way.
  */
-export function openQuestions(db: Database.Database, room: string, now = Date.now()): OpenQuestion[] {
+export function openQuestions(db: Database.Database, room: string, now = Date.now(), ttl = QUESTION_TTL_MS): OpenQuestion[] {
   const asked = db
     .prepare(
       `SELECT id, agent, content FROM messages
         WHERE room = ? AND agent != 'human' AND created_at > ? AND (content LIKE '%[FOR YOU #%' OR content LIKE '%[CLOSED #%')
         ORDER BY id`
     )
-    .all(room, now - QUESTION_TTL_MS) as { id: number; agent: string; content: string }[];
+    .all(room, now - ttl) as { id: number; agent: string; content: string }[];
   if (!asked.length) return [];
   const replies = db
     .prepare(`SELECT id, content FROM messages WHERE room = ? AND agent = 'human' AND id > ? ORDER BY id`)
@@ -1093,7 +1133,7 @@ export function openQuestions(db: Database.Database, room: string, now = Date.no
       }
     } else if ("reply" in event && event.reply !== undefined) {
       // Commands and the console's own approval notices are not answers.
-      if (event.reply.startsWith("/") || /^(Approved|Denied) #\d+/.test(event.reply)) continue;
+      if (event.reply.startsWith("/") || NOTICE.test(event.reply)) continue;
       const answered = numbers(event.reply, /(?:^|[\s,;(])#(\d+)\b/g);
       if (answered.length) answered.forEach((n) => open.delete(n));
       else if (open.size === 1) open.clear();
@@ -1111,6 +1151,25 @@ export function openQuestions(db: Database.Database, room: string, now = Date.no
       const context = (before.all(room, q.agent, q.messageId, room, q.messageId) as { content: string }[]).map((m) => m.content.trim()).reverse();
       return context.length ? { ...q, context } : q;
     });
+}
+
+const YES =
+  /^(?:(?:a|1)(?=\)?\s*(?:[,.;!]|$))|(?:ok(?:ay)?|sim|yes|go|segue|sigam?|aprovad[oa]|approved?|manda ver|bora|(?:pode|podem|vamos)(?=\s*(?:[,.;!]|$|seguir|ir\b|l[aá]\b|nessa|em frente|fazer|tocar|come[cç]ar|aplicar|mandar)))(?![\p{L}\d]))/iu;
+/** Anything that limits the yes goes back to the lead, who brings the plan again. */
+const RESERVED = /\?|(?<!\p{L})(?:mas|por[eé]m|exceto|menos|antes|n[aã]o|espera|como|qual|quais|explica|depois|muda|troca|but|except|unless|before|not|don't|wait|hold)(?!\p{L})/iu;
+
+/** The plan this human message says a plain yes to, if any. */
+function approvedPlan(db: Database.Database, room: string, message: string): OpenQuestion | null {
+  if (NOTICE.test(message)) return null;
+  const open = openQuestions(db, room, Date.now(), PLAN_TTL_MS);
+  const plans = open.filter((question) => question.text.includes(PLAN));
+  if (!plans.length) return null;
+  for (const part of message.trim().split(/(?:^|\s)(?=#\d+\b)/)) {
+    const [, n, said] = /^(?:#(\d+)\b)?[\s:,.-]*([\s\S]*)$/.exec(part.trim()) ?? [];
+    const plan = n ? plans.find((question) => question.n === Number(n)) : open.length === 1 ? plans[0] : undefined;
+    if (plan && YES.test(said) && !RESERVED.test(said)) return plan;
+  }
+  return null;
 }
 
 export function roomMessageCount(db: Database.Database, room: string): number {
@@ -1332,7 +1391,7 @@ export function roomCharter(
   };
 }
 
-/** Only the human sets it, from the console: an agent cannot hand itself a mandate. */
+/** Only the human sets it, from the console or by approving a plan: an agent cannot hand itself a mandate. */
 export function setRoomMandate(db: Database.Database, room: string, on: boolean): void {
   ensureRoom(db, room, false, "No such room.");
   const now = Date.now();

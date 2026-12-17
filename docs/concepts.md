@@ -151,6 +151,7 @@ after `/` completes them:
 | `/file <path>` | Attaches a file (png, jpeg, gif, webp, pdf or text) |
 | `/panes` · `/hide <pane>` · `/show <pane>` | Lists, hides and shows workspace panes |
 | `/remove <agent>` · `/add <agent> [role]` | Takes an agent out · brings one in |
+| `/mandate [on\|off]` | Under a mandate the room goes to the end, asking only for production, secrets and pushes to main. A plain yes to a `[PLAN]` question turns it on; a yes with conditions does not, and the next plan turns it off |
 | `/fresh <agent>` | Empties an idle agent's context; it rejoins and reads the room's summary. Asks the lead to update a summary that is far behind first (`/fresh <agent> now` skips that) |
 | `/skills [filter]` · `/<skill> @agent text` | Lists skills · asks an agent to run one |
 | `/detach` | Detaches the workspace; agents and room keep running |
@@ -811,3 +812,11 @@ Server binds to `127.0.0.1`. It has no cloud dependency. Each agent has an indep
 ## License
 
 MIT
+
+## Questions and answers
+
+A lead's `[FOR YOU #n]` question says what happens without an answer, or `room_send` refuses it:
+
+- "If no answer, I go with it.": for a step that can be undone. After 30 minutes the lead goes ahead with its recommendation. From midnight to 8am (this machine's time) it goes ahead at once, unless you wrote in the room in the last half hour.
+- `[WAITS]`: for what cannot be undone. It waits for you.
+- `[PLAN]`: the plan. It waits for you, and a plain yes turns the mandate on.
