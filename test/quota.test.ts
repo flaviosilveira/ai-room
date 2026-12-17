@@ -171,6 +171,7 @@ describe("the quota monitor", () => {
     await monitor.check();
     expect(quotaNote(db, "r", ["codex"], now)).toHaveProperty("codex");
     codex = { plan: "codex", left: 97, resetAt: now + 100 * HOUR };
+    delete screens["s/codex"];
     await monitor.check();
     screens["r/codex"] = codexPane("• working again");
     await monitor.check();

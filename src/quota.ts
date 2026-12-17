@@ -187,9 +187,17 @@ export class QuotaMonitor {
       this.agy = (await this.options.agyUsage?.()) ?? [];
     }
 
-    if (agents.some((agent) => agent.plan === "codex")) {
+    const codexRows = rows.filter((row) => (row.harness ?? harnessFor(row.agent)) === "codex");
+    if (codexRows.length) {
       const reading = (this.options.codexPlan ?? codexPlan)();
       this.codex = reading ? [reading] : [];
+    }
+    if (this.hasQuota("codex")) {
+      // Its pane may be gone, and reopening the room must not find it still asleep.
+      for (const row of codexRows.filter((row) => row.until > now)) {
+        this.restore(row);
+        row.until = 0;
+      }
     }
 
     const planUntil = new Map<string, number>();
