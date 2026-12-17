@@ -152,7 +152,6 @@ after `/` completes them:
 | `/panes` · `/hide <pane>` · `/show <pane>` | Lists, hides and shows workspace panes |
 | `/remove <agent>` · `/add <agent> [role]` | Takes an agent out · brings one in |
 | `/mandate [off]` | The room goes to the end and merges the pull requests it follows, asking only for other production changes, secrets and pushes to main. A plain yes to a `[PLAN]` question turns it on too, without merges past branch protection (`--admin`); a yes with conditions does not, and the next plan turns it off |
-| `/mandate always <words>` | Your words, written once, in every mandate of rooms in this folder, typed or by a yes to a plan: "deploy to production once everything is merged, then post the release message". They win over the general rule. `none` removes them; kept in config.json under `mandate` |
 | `/prompt` | A menu of good ways to ask, by situation: find a plan's problems, compare options, get what matters from a long text. Pick a number, then say about what. `/prompt 2 <subject>` skips the questions |
 | `/fresh <agent>` | Empties an idle agent's context; it rejoins and reads the room's summary. Asks the lead to update a summary that is far behind first (`/fresh <agent> now` skips that) |
 | `/skills [filter]` · `/<skill> @agent text` | Lists skills · asks an agent to run one |
@@ -822,3 +821,9 @@ A lead's `[FOR YOU #n]` question says what happens without an answer, or `room_s
 - "If no answer, I go with it.": for a step that can be undone. After 30 minutes the lead goes ahead with its recommendation. From midnight to 8am (this machine's time) it goes ahead at once, unless you wrote in the room in the last half hour.
 - `[WAITS]`: for what cannot be undone. It waits for you.
 - `[PLAN]`: the plan. It waits for you, and a plain yes turns the mandate on.
+
+Words of your own for every mandate of rooms under a folder, such as when to deploy, go in config.json; they win over the general rule:
+
+```json
+{ "mandate": { "~/dev/acme": "Deploy to production once everything is merged, then post the release message." } }
+```

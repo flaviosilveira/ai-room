@@ -203,7 +203,6 @@ ${C.bold}Commands${C.reset}
   ${C.bold}/allow [n…|all]${C.reset}    list what agents were stopped from doing; allow those requests once
   ${C.bold}/deny <n…|all>${C.reset}     refuse them
   ${C.bold}/mandate [off]${C.reset}      the room goes to the end and merges its own PRs, asking only for other production changes, secrets and pushes to main; a yes to a [PLAN] turns it on too
-  ${C.bold}/mandate always <words>${C.reset}  your words, such as "deploy once it is all merged", in every mandate in this folder
   ${C.bold}/prompt${C.reset}            a menu of good ways to ask: find a plan's problems, compare options, get what matters from a text…
   ${C.bold}/skills [filter]${C.reset}    project, user and plugin skills (Tab completes after /)
   ${C.bold}/<skill> @agent text${C.reset}  ask an agent to run a skill (no @: ask the room)
@@ -1127,20 +1126,11 @@ export async function runConsole(
             const db = dbModule.openDb();
             try {
               const word = rest[0]?.toLowerCase() ?? "on";
-              if (word === "always") {
-                const words = composer.takeAll(text.replace(/^\/mandate\s+always\s*/i, "")).message.trim();
-                if (words) {
-                  const folder = store.setStandingMandate(db, room, words === "none" ? null : words);
-                  wakeRoom();
-                  emit(rl, `${C.dim}${words === "none" ? "removed for" : "part of every mandate from now on in"} ${folder}${C.reset}`);
-                } else emit(rl, `${C.dim}${store.standingMandate(db, room) ?? "nothing yet"} · /mandate always <your words> · /mandate always none${C.reset}`);
-                return;
-              }
               if (word === "on" || word === "off") {
                 store.typeMandate(db, room, word === "on");
                 wakeRoom();
               }
-              emit(rl, `${C.dim}mandate ${store.roomMandate(db, room) ? "on" : "off"} · /mandate · /mandate off · /mandate status · /mandate always <words>${C.reset}`);
+              emit(rl, `${C.dim}mandate ${store.roomMandate(db, room) ? "on" : "off"} · /mandate · /mandate off · /mandate status${C.reset}`);
             } catch (error) {
               emit(rl, `${C.warn}${error instanceof Error ? error.message : String(error)}${C.reset}`);
             } finally {

@@ -20,16 +20,3 @@ export function folderSetting<T>(section: string, cwd: string, file = configPath
     return undefined;
   }
 }
-
-/** Throws on a config.json it cannot read, rather than replacing what the human has there. */
-export function setFolderSetting(section: string, folder: string, value: unknown, file = configPath()): void {
-  const config = fs.existsSync(file) ? (JSON.parse(fs.readFileSync(file, "utf8")) as Record<string, Record<string, unknown>>) : {};
-  const full = path.resolve(folder);
-  const others = Object.entries(config[section] ?? {}).filter(([name]) => path.resolve(expandHome(name)) !== full);
-  config[section] = Object.fromEntries(value === null ? others : [...others, [full, value]]);
-  if (!Object.keys(config[section]).length) delete config[section];
-  fs.mkdirSync(path.dirname(file), { recursive: true });
-  const temp = `${file}.${process.pid}`;
-  fs.writeFileSync(temp, `${JSON.stringify(config, null, 2)}\n`);
-  fs.renameSync(temp, file);
-}

@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { openDb } from "../src/db/index.js";
 import { requestApproval } from "../src/approvals.js";
 import { watchPr } from "../src/prwatch.js";
-import { expireQuestions, openQuestions, questionProblem, roomCharter, roomHistory, roomBriefing, roomSetCharter, setRoomMandate, setStandingMandate, typeMandate, roomJoin, roomSend } from "../src/store.js";
+import { expireQuestions, openQuestions, questionProblem, roomCharter, roomHistory, roomBriefing, roomSetCharter, setRoomMandate, typeMandate, roomJoin, roomSend } from "../src/store.js";
 import { tmuxConfig } from "../src/session.js";
 
 describe("questions for the human", () => {
@@ -207,20 +207,15 @@ describe("the human's standing words for a folder", () => {
         roomSetCharter(db, { room, cwd });
       }
       const last = (room: string) => roomHistory(db, { room }).at(-1)?.content ?? "";
-      expect(setStandingMandate(db, "a", "Deploy once merged.")).toBe("/w/acme");
-      expect(last("a")).toBe("");
-      expect(JSON.parse(fs.readFileSync(file, "utf8")).defaults).toEqual({ tools: ["rtk"] });
+      const config = (mandate: object) => fs.writeFileSync(file, JSON.stringify({ defaults: { tools: ["rtk"] }, mandate }));
+      config({ "/w/acme": "Deploy once merged." });
       for (const room of ["a", "b", "c"]) typeMandate(db, room, true);
       expect(last("a")).toContain("Deploy once merged.");
       expect(roomBriefing(db, "b", "claude")?.mandateRules).toBe("Deploy once merged.");
       expect(last("c")).not.toContain("Deploy");
-      setStandingMandate(db, "a", null);
-      expect(last("a")).toContain("no longer apply");
+      config({});
       typeMandate(db, "b", true);
       expect(last("b")).not.toContain("Deploy");
-      fs.writeFileSync(file, "{ broken");
-      expect(() => setStandingMandate(db, "a", "x")).toThrow();
-      expect(fs.readFileSync(file, "utf8")).toBe("{ broken");
       db.close();
     } finally {
       delete process.env.AI_ROOM_CONFIG;

@@ -2,7 +2,7 @@ import { randomBytes } from "node:crypto";
 import fs from "node:fs";
 import type Database from "better-sqlite3";
 import { MAX_ATTACHMENTS_PER_MESSAGE, attachmentRoot, blobPath, displayName, storeBlob } from "./attachments.js";
-import { folderSetting, setFolderSetting } from "./folders.js";
+import { folderSetting } from "./folders.js";
 import { resolveConvention, resolveTool } from "./presets.js";
 import { PANE_WOKEN, harnessFor } from "./invite.js";
 import { paneForAgent, workspaceName } from "./session.js";
@@ -1407,22 +1407,6 @@ export function standingMandate(db: Database.Database, room: string): string | n
   const row = db.prepare(`SELECT cwd FROM room_profiles WHERE room = ?`).get(room) as { cwd: string | null } | undefined;
   const text = row?.cwd ? folderSetting<string>("mandate", row.cwd) : undefined;
   return typeof text === "string" && text.trim() ? text.trim() : null;
-}
-
-/** Saves it for the room's folder; null takes it away. Rooms already under a mandate there hear it from their own console. */
-export function setStandingMandate(db: Database.Database, room: string, text: string | null): string {
-  const row = db.prepare(`SELECT cwd FROM room_profiles WHERE room = ?`).get(room) as { cwd: string | null } | undefined;
-  if (!row?.cwd) throw new Error("this room has no folder: open it with ai-room open");
-  setFolderSetting("mandate", row.cwd, text);
-  if (roomMandate(db, room)) {
-    roomSend(db, {
-      room,
-      agent: "human",
-      origin: "human",
-      message: text ? `[MANDATE] This is part of it from now on: ${text}` : "[MANDATE] My standing words for this folder no longer apply.",
-    });
-  }
-  return row.cwd;
 }
 
 /** The human's standing words come last and win over the general rule before them. */
