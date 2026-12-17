@@ -250,6 +250,37 @@ function ends(file: string): { head: string[]; tail: string[] } {
   }
 }
 
+export interface PlanReading {
+  plan: string;
+  /** Percent of the plan's window still left. */
+  left: number;
+  resetAt: number;
+}
+
+/**
+ * What codex last measured of its plan. Once spent it logs no percentage, so
+ * the newest entry without one means only its own error can say when it is back.
+ */
+export function codexPlan(dir?: string): PlanReading | null {
+  let newest: { at: string; plan?: { used_percent?: number; resets_at?: number } | null } | null = null;
+  const files = recentFiles(logDirs({ codexDir: dir }).codexDir, Date.now() - 86_400_000, 4)
+    .map((file) => ({ file, at: fs.statSync(file, { throwIfNoEntry: false })?.mtimeMs ?? 0 }))
+    .sort((a, b) => b.at - a.at)
+    .slice(0, 5);
+  for (const { file } of files) {
+    try {
+      const line = ends(file).tail.reverse().find((entry) => entry.includes('"rate_limits":{'));
+      if (!line) continue;
+      const entry = JSON.parse(line) as { timestamp: string; payload?: { rate_limits?: { primary?: { used_percent?: number; resets_at?: number } | null } } };
+      if (!newest || entry.timestamp > newest.at) newest = { at: entry.timestamp, plan: entry.payload?.rate_limits?.primary };
+    } catch {
+      /* a partial line, or gone meanwhile */
+    }
+  }
+  const { used_percent: used, resets_at: resetsAt } = newest?.plan ?? {};
+  return used === undefined || !resetsAt ? null : { plan: "codex", left: 100 - used, resetAt: resetsAt * 1000 };
+}
+
 function contextOf(line: string): number {
   if (!line.includes("_tokens")) return 0;
   try {

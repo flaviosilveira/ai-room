@@ -210,13 +210,28 @@ export function folderEnv(cwd: string, file = process.env.AI_ROOM_CONFIG || path
   }
 }
 
+/**
+ * Where a harness summarizes its own conversation. Left alone, Claude waited
+ * for about 340k tokens and agy never did, and every step reads all of it again.
+ * Codex already compacts early. A variable rather than a flag: a version that
+ * does not know it ignores it. config.json's `env` or the shell overrides it.
+ */
+const AUTO_COMPACT: Record<string, Record<string, string>> = {
+  claude: { CLAUDE_CODE_AUTO_COMPACT_WINDOW: "200000" },
+  agy: { AGY_CLI_AUTO_COMPACT_OVERRIDE: "150K" },
+};
+
+function autoCompactEnv(harness: string): Record<string, string> {
+  return Object.fromEntries(Object.entries(AUTO_COMPACT[harness] ?? {}).map(([name, limit]) => [name, process.env[name] || limit]));
+}
+
 export function agentEnv(
   room: string,
   agent: string,
   harness = harnessFor(agent),
   cwd?: string
 ): Record<string, string> {
-  const env: Record<string, string> = { ...(cwd ? folderEnv(cwd) : {}), AI_ROOM_ROOM: room, AI_ROOM_AGENT: agent, AI_ROOM_HARNESS: harness };
+  const env: Record<string, string> = { ...autoCompactEnv(harness), ...(cwd ? folderEnv(cwd) : {}), AI_ROOM_ROOM: room, AI_ROOM_AGENT: agent, AI_ROOM_HARNESS: harness };
   // Tells the gate it is the harness's only check, so it decides everything instead of deferring.
   if (gateInstalled(harness)) env.AI_ROOM_SKIP_PROMPTS = "1";
   return env;

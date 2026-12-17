@@ -4,10 +4,10 @@ import os from "node:os";
 import path from "node:path";
 import type Database from "better-sqlite3";
 import { openDb } from "../src/db/index.js";
-import { QuotaMonitor, parseAgyUsage, quotaNote, readQuota, type AgyBucket } from "../src/quota.js";
+import { QuotaMonitor, parseAgyUsage, quotaNote, readQuota } from "../src/quota.js";
 import { workspaceName } from "../src/session.js";
 import { roomHistory, roomIdle, roomJoin, roomSend, roomSetStatus, roomWho } from "../src/store.js";
-import { recentContexts, type ContextSize } from "../src/usage.js";
+import { codexPlan, recentContexts, type ContextSize, type PlanReading } from "../src/usage.js";
 import { WakeService } from "../src/wake.js";
 
 const NOW = new Date(2026, 11, 17, 14, 30).getTime();
@@ -54,7 +54,7 @@ describe("reading a plan's limit from the pane", () => {
 
   it("reads agy's own usage report", () => {
     const report = { command: { data: { groups: [{ buckets: [{ id: "gemini-weekly", remaining_fraction: 0.008, reset_time: "2026-12-17T21:37:07Z" }] }, { buckets: [{ id: "3p-weekly", remaining_fraction: 1 }] }] } } };
-    expect(parseAgyUsage(JSON.stringify(report))).toEqual([{ group: "gemini", left: 0.8, resetAt: Date.parse("2026-12-17T21:37:07Z") }]);
+    expect(parseAgyUsage(JSON.stringify(report))).toEqual([{ plan: "agy:gemini", left: 0.8, resetAt: Date.parse("2026-12-17T21:37:07Z") }]);
   });
 });
 
@@ -62,7 +62,8 @@ describe("the quota monitor", () => {
   let db: Database.Database;
   let now: number;
   let screens: Record<string, string>;
-  let buckets: AgyBucket[];
+  let buckets: PlanReading[];
+  let codex: PlanReading | null;
   let contexts: ContextSize[];
   let touched: string[];
   let monitor: QuotaMonitor;
@@ -75,6 +76,7 @@ describe("the quota monitor", () => {
     now = Date.now();
     screens = {};
     buckets = [];
+    codex = null;
     contexts = [];
     touched = [];
     roomJoin(db, { room: "r", agent: "human" });
@@ -88,6 +90,7 @@ describe("the quota monitor", () => {
           return { session: workspaceName(room), agent, text };
         }),
       agyUsage: async () => buckets,
+      codexPlan: () => codex,
       contexts: () => contexts,
       onMessage: (room) => touched.push(room),
       now: () => now,
@@ -134,7 +137,7 @@ describe("the quota monitor", () => {
   });
 
   it("trusts agy's usage report over an old error's countdown", async () => {
-    buckets = [{ group: "gemini", left: 0.8, resetAt: now + 4 * HOUR }];
+    buckets = [{ plan: "agy:gemini", left: 0.8, resetAt: now + 4 * HOUR }];
     screens["r/agy"] = agyOut();
     await monitor.check();
     now += 4 * HOUR + 1;
@@ -143,7 +146,7 @@ describe("the quota monitor", () => {
   });
 
   it("ignores an old error once the report shows quota", async () => {
-    buckets = [{ group: "gemini", left: 90, resetAt: now + 4 * HOUR }];
+    buckets = [{ plan: "agy:gemini", left: 90, resetAt: now + 4 * HOUR }];
     screens["r/agy"] = agyOut();
     await monitor.check();
     expect(said()).toEqual([]);
@@ -161,21 +164,23 @@ describe("the quota monitor", () => {
     expect(quotaNote(db, "r", ["agy"], now)).toHaveProperty("agy");
   });
 
-  it("wakes codex early when one of them is running again", async () => {
+  it("believes codex's own log over an error left on a screen", async () => {
     now = NOW;
     for (const room of ["r", "s"]) roomJoin(db, { room, agent: "codex" });
     screens = { "r/codex": CODEX_OUT, "s/codex": CODEX_OUT };
     await monitor.check();
-    screens["s/codex"] = codexPane("› go\n• Working (2m 10s • esc to interrupt)");
+    expect(quotaNote(db, "r", ["codex"], now)).toHaveProperty("codex");
+    codex = { plan: "codex", left: 97, resetAt: now + 100 * HOUR };
     await monitor.check();
-    expect(quotaNote(db, "r", ["codex"], now)).toBeUndefined();
-    screens["s/codex"] = codexPane("› go\n• done");
+    screens["r/codex"] = codexPane("• working again");
     await monitor.check();
-    expect(quotaNote(db, "r", ["codex"], now)).toBeUndefined();
+    screens["r/codex"] = CODEX_OUT;
+    await monitor.check();
+    for (const room of ["r", "s"]) expect(quotaNote(db, room, ["codex"], now)).toBeUndefined();
   });
 
   it("warns once when a plan is nearly spent", async () => {
-    buckets = [{ group: "gemini", left: 7.2, resetAt: now + HOUR }];
+    buckets = [{ plan: "agy:gemini", left: 7.2, resetAt: now + HOUR }];
     screens["r/agy"] = agyPane("● ok");
     await monitor.check();
     await monitor.check();
@@ -209,4 +214,16 @@ it("reads the latest context of each harness from its log", () => {
   const sizes = recentContexts(0, { claudeDir: path.join(root, "claude"), codexDir: path.join(root, "codex"), agyDir: path.join(root, "agy") });
   expect(Object.fromEntries(sizes.map((size) => [size.agent, size.tokens]))).toEqual({ claude: 100, codex: 70, agy: 65 });
   fs.rmSync(root, { recursive: true });
+});
+
+it("takes codex's newest measure, and none once the plan is spent", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "airoom-plan-"));
+  const log = (name: string, timestamp: string, primary: object | null) =>
+    fs.writeFileSync(path.join(dir, name), `${JSON.stringify({ timestamp, payload: { rate_limits: { primary } } })}\n`);
+  log("a.jsonl", "2026-12-17T19:00:00Z", { used_percent: 3, resets_at: 1798134601 });
+  log("b.jsonl", "2026-12-17T17:00:00Z", null);
+  expect(codexPlan(dir)).toEqual({ plan: "codex", left: 97, resetAt: 1798134601000 });
+  log("b.jsonl", "2026-12-17T20:00:00Z", null);
+  expect(codexPlan(dir)).toBeNull();
+  fs.rmSync(dir, { recursive: true });
 });

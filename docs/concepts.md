@@ -151,6 +151,7 @@ after `/` completes them:
 | `/file <path>` | Attaches a file (png, jpeg, gif, webp, pdf or text) |
 | `/panes` · `/hide <pane>` · `/show <pane>` | Lists, hides and shows workspace panes |
 | `/remove <agent>` · `/add <agent> [role]` | Takes an agent out · brings one in |
+| `/fresh <agent>` | Empties an idle agent's context; it rejoins and reads the room's summary. Asks the lead to update a summary that is far behind first (`/fresh <agent> now` skips that) |
 | `/skills [filter]` · `/<skill> @agent text` | Lists skills · asks an agent to run one |
 | `/detach` | Detaches the workspace; agents and room keep running |
 | `/reload` | Restarts the console with the ai-room now on disk |
@@ -275,6 +276,8 @@ They fill only what a **new** room was not given; flags always win, an existing 
 ```json
 { "env": { "~/dev/acme": { "CLAUDE_CONFIG_DIR": "~/.claude-acme" } } }
 ```
+
+Every step reads an agent's whole context again, so ai-room has Claude compact at 200k tokens and AGY at 150k. Set `CLAUDE_CODE_AUTO_COMPACT_WINDOW` (tokens) or `AGY_CLI_AUTO_COMPACT_OVERRIDE` (`150K`) in `env` or in your shell for another limit. Codex keeps its own.
 
 Known presets: `graphify`, [`grill-me` and `grill-with-docs`](https://github.com/mattpocock/skills), [`rtk`](https://github.com/rtk-ai/rtk) and [`ponytail`](https://github.com/DietrichGebert/ponytail). `ai-room open` says which declared tools this machine lacks and how to install them; the room opens anyway.
 

@@ -513,6 +513,21 @@ export function pasteIntoPane(paneId: string, text: string): { ok: boolean; erro
 }
 
 /**
+ * Types a slash command, which a paste would not always run as one. Ctrl-U
+ * first: anything left in the composer would turn it into a message.
+ */
+export function typeCommand(paneId: string, command: string): { ok: boolean; error?: string } {
+  if (!tmuxBin()) return { ok: false, error: "tmux is not installed where this process can see it" };
+  for (const keys of [["C-u"], ["-l", command], ["Enter"]]) {
+    const sent = run(...tmuxArgv(["send-keys", "-t", paneId, ...keys]));
+    if (!sent.ok) return { ok: false, error: `tmux send-keys failed: ${sent.error}` };
+    // The command menu opens as it is typed, and Enter picks from it.
+    spawnSync("sleep", ["0.5"]);
+  }
+  return { ok: true };
+}
+
+/**
  * How long ago anything happened in this pane. A wake is skipped while the pane
  * is busy, so a notice never lands in the middle of what a human is typing.
  */

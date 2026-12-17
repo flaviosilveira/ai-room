@@ -6,7 +6,7 @@ import { harnessFor } from "./invite.js";
 import { readPane } from "./live.js";
 import { workspaceName, type AgentPane } from "./session.js";
 import { outOfQuota, paneWakeId, reachableAgent, roomSend } from "./store.js";
-import { recentContexts, type ContextSize } from "./usage.js";
+import { codexPlan, recentContexts, type ContextSize, type PlanReading } from "./usage.js";
 
 /**
  * A plan that runs out stops an agent without a word: the turn ends on an error
@@ -17,6 +17,7 @@ import { recentContexts, type ContextSize } from "./usage.js";
 export const QUOTA_POLL_MS = 60_000;
 export const CONTEXT_WARN_TOKENS = Number(process.env.AI_ROOM_CONTEXT_WARN) || 250_000;
 const LOW_PERCENT = 10;
+const SPENT_PERCENT = 5;
 const CONTEXT_EVERY_MS = 5 * 60_000;
 const AGY_USAGE_EVERY_MS = 10 * 60_000;
 const UNKNOWN_RESET_MS = 60 * 60_000;
@@ -90,13 +91,7 @@ function planOf(harness: string, text: string): string | null {
   return harness === "agy" ? `agy:${agyGroup(text)}` : null;
 }
 
-export interface AgyBucket {
-  group: string;
-  left: number;
-  resetAt: number;
-}
-
-export const agyUsage = (): Promise<AgyBucket[]> =>
+export const agyUsage = (): Promise<PlanReading[]> =>
   new Promise((resolve) => {
     // Its installer puts it here, which a LaunchAgent's PATH leaves out.
     const env = { ...process.env, PATH: [process.env.PATH, path.join(os.homedir(), ".local", "bin")].join(path.delimiter) };
@@ -110,14 +105,14 @@ export const agyUsage = (): Promise<AgyBucket[]> =>
     });
   });
 
-export function parseAgyUsage(json: string): AgyBucket[] {
+export function parseAgyUsage(json: string): PlanReading[] {
   type Raw = { id: string; remaining_fraction?: number; reset_time?: string };
   const groups = (JSON.parse(json).command?.data?.groups ?? []) as { buckets?: Raw[] }[];
   return groups.flatMap((group) =>
     (group.buckets ?? [])
       .filter((bucket) => bucket.reset_time)
       .map((bucket) => ({
-        group: bucket.id.split("-")[0],
+        plan: `agy:${bucket.id.split("-")[0]}`,
         left: (bucket.remaining_fraction ?? 0) * 100,
         resetAt: Date.parse(bucket.reset_time!),
       }))
@@ -146,13 +141,15 @@ interface Row {
 export interface QuotaMonitorOptions {
   panes: () => Promise<AgentPane[]>;
   onMessage: (room: string) => void;
-  agyUsage?: () => Promise<AgyBucket[]>;
+  agyUsage?: () => Promise<PlanReading[]>;
+  codexPlan?: () => PlanReading | null;
   contexts?: (since: number) => ContextSize[];
   now?: () => number;
 }
 
 export class QuotaMonitor {
-  private agy: AgyBucket[] = [];
+  private agy: PlanReading[] = [];
+  private codex: PlanReading[] = [];
   private agyReadAt = Number.NEGATIVE_INFINITY;
   private contextsReadAt = Number.NEGATIVE_INFINITY;
   private readonly now: () => number;
@@ -190,10 +187,11 @@ export class QuotaMonitor {
       this.agy = (await this.options.agyUsage?.()) ?? [];
     }
 
-    // A turn that has been running for minutes proves the plan has quota, whatever older errors say.
-    const running = new Set(
-      agents.filter(({ text, plan }) => plan === "codex" && /[hm]/.test(readPane(text).elapsed ?? "")).map(({ plan }) => plan)
-    );
+    if (agents.some((agent) => agent.plan === "codex")) {
+      const reading = (this.options.codexPlan ?? codexPlan)();
+      this.codex = reading ? [reading] : [];
+    }
+
     const planUntil = new Map<string, number>();
     const own = new Set<Row>();
     for (const agent of agents) {
@@ -215,8 +213,10 @@ export class QuotaMonitor {
     }
 
     for (const { row, plan, reading } of agents) {
-      if (plan && running.has(plan)) {
+      if (this.hasQuota(plan)) {
+        // The plan was renewed early, or the error on screen is an old one.
         if (row.until > now) this.restore(row);
+        this.warnLow(row, plan, reading, now);
         continue;
       }
       const until = plan ? planUntil.get(plan) ?? 0 : 0;
@@ -234,11 +234,20 @@ export class QuotaMonitor {
   /** 0 when the error on screen is an old one and the plan has quota again. */
   private resetOf(plan: string | null, reading: QuotaReading, now: number): number {
     const until = reading.until ?? now + UNKNOWN_RESET_MS;
-    const buckets = this.agy.filter((bucket) => plan === `agy:${bucket.group}`);
-    if (!buckets.length) return until;
+    if (this.hasQuota(plan)) return 0;
     // "Resets in 24h" counts from when it was printed, which may be long ago.
-    const spent = buckets.filter((bucket) => bucket.left < 5);
-    return spent.length ? Math.min(until, Math.max(...spent.map((bucket) => bucket.resetAt))) : 0;
+    const spent = this.readings(plan).filter((bucket) => bucket.left < SPENT_PERCENT);
+    return spent.length ? Math.min(until, Math.max(...spent.map((bucket) => bucket.resetAt))) : until;
+  }
+
+  private readings(plan: string | null): PlanReading[] {
+    return [...this.agy, ...this.codex].filter((reading) => reading.plan === plan);
+  }
+
+  /** What the harness itself measured, which outranks an error left on a screen. */
+  private hasQuota(plan: string | null): boolean {
+    const readings = this.readings(plan);
+    return readings.length > 0 && readings.every((reading) => reading.left >= SPENT_PERCENT);
   }
 
   private set(row: Row, values: Record<string, string | number | null>): void {
@@ -306,8 +315,8 @@ export class QuotaMonitor {
   }
 
   private warnLow(row: Row, plan: string | null, reading: QuotaReading, now: number): void {
-    const agyLeft = this.agy.filter((bucket) => plan === `agy:${bucket.group}`).map((bucket) => bucket.left);
-    const left = agyLeft.length ? Math.min(...agyLeft) : reading.left;
+    const measured = this.readings(plan).map((bucket) => bucket.left);
+    const left = measured.length ? Math.min(...measured) : reading.left;
     if (left === undefined || left > LOW_PERCENT) {
       // A warning that scrolled away says nothing; only a real reading clears it.
       if (left !== undefined && row.low) this.set(row, { quota_low: 0 });
