@@ -818,7 +818,7 @@ async function askQuestions(session: string): Promise<void> {
   if (!room) return;
   const base = `http://127.0.0.1:${port()}`;
   const later = new Set<number>();
-  const { Composer, draftAttachments, mentionedFiles, linksIn, answerApprovals } = await import("./console.js");
+  const { Composer, draftAttachments, mentionedFiles, copyables, answerApprovals } = await import("./console.js");
   const { createPasteStream, DISABLE_BRACKETED_PASTE } = await import("./paste.js");
   const composer = new Composer();
   const pasteStream = process.stdin.isTTY ? createPasteStream({ backspaceWidth: (): number => composer.backspaceWidth(rl.line.slice(0, rl.cursor)) }) : null;
@@ -848,10 +848,10 @@ async function askQuestions(session: string): Promise<void> {
       const shown = `${earlier}${next.agent} asks${questions.length > 1 ? ` (${questions.length} open)` : ""}:\n\n${next.text}\n`;
       const all = [...(next.context ?? []), next.text].join("\n");
       const files = mentionedFiles(all, process.cwd());
-      const links = linksIn(all);
+      const pieces = copyables(all);
       const actions = [
-        "/copy      the message",
-        ...links.map((link, i) => `/copy ${i + 1}    ${link}`),
+        ...pieces.map((piece, i) => `/copy ${i + 1}    ${piece.includes("\n") ? `${piece.split("\n")[0]} …(${piece.split("\n").length} lines)` : piece}`),
+        "/copy      the whole message",
         ...files.map((file, i) => `/open ${i + 1}    ${path.relative(process.cwd(), file) || file}`),
         "Enter      later",
       ].join("\n");
@@ -862,10 +862,10 @@ async function askQuestions(session: string): Promise<void> {
         const [command, ...args] = answer.attachmentIds.length ? [] : answer.message.split(/\s+/);
         let note = "";
         if (command === "/copy") {
-          const link = args[0] ? links[Number(args[0]) - 1] : undefined;
-          if (args[0] && !link) note = `no link ${args[0]}. `;
+          const piece = args[0] ? pieces[Number(args[0]) - 1] : undefined;
+          if (args[0] && !piece) note = `nothing numbered ${args[0]}. `;
           else {
-            copyToClipboard(link ?? next.text.replace(/^\[FOR YOU #\d+\]\s*/, ""));
+            copyToClipboard(piece ?? next.text.replace(/^\[FOR YOU #\d+\]\s*/, ""));
             note = "copied. ";
           }
         }

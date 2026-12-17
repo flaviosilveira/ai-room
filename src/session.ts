@@ -165,7 +165,7 @@ export function tmuxConfig(
     "set -g status-left-length 90",
     `set -g status-left "#[bold] ai-room #{?${ROOM_TAG},#{${ROOM_TAG}},#S} #[default]#{?${KB_TAG},kb:#{${KB_TAG}} ,}"`,
     "set -g status-right-length 100",
-    `set -g status-right " #{prefix} m panes | #{prefix} t files | #{prefix} M mouse:#{?mouse,on,off} | F12 detach | #{prefix} x close "`,
+    `set -g status-right "#{?${MANDATE_TAG},#[bg=colour208#,fg=colour16#,bold] MANDATE ON #[default] ,}#{prefix} t files "`,
     // Hidden panes live in windows named "_<agent>"; the tab list leaves them out.
     `set -g window-status-format "#{?#{m:${HIDDEN_PREFIX}*,#{window_name}},,#I:#W#F}"`,
     `set -g window-status-current-format "#{?#{m:${HIDDEN_PREFIX}*,#{window_name}},,#I:#W#F}"`,
@@ -411,6 +411,7 @@ export const ROOM_TAG = "@airoom_room";
 export const LIVE_FORMAT = `#{W:#{P:#{?#{==:#{${PANE_TAG}},monitor},#{pane_title},}}}`;
 /** Session option holding the room's knowledge base, for the status line. */
 export const KB_TAG = "@airoom_kb";
+export const MANDATE_TAG = "@airoom_mandate";
 /** Session option holding the question the human has not answered yet. */
 export const ASK_TAG = "@airoom_ask";
 /** The window a pane belongs in when it is shown. */

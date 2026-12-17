@@ -23,6 +23,7 @@ import {
   openAskPopup,
   showQuestionRow,
   KB_TAG,
+  MANDATE_TAG,
   sessionExists,
   sessionName,
   setPaneVisible,
@@ -399,6 +400,17 @@ export function draftAttachments(
 export function linksIn(text: string): string[] {
   const found = (text.match(/https?:\/\/[^\s<>"'`]+/g) ?? []).map((link) => link.replace(/[.,;:!?)\]]+$/, ""));
   return [...new Set(found)];
+}
+
+/** What is worth copying out of a message on its own: links, commands and code in backticks, paths. */
+export function copyables(text: string): string[] {
+  const found: string[] = [];
+  for (const [, block] of text.matchAll(/```[^\n]*\n([\s\S]*?)```/g)) found.push(block.trimEnd());
+  const outside = text.replace(/```[\s\S]*?```/g, " ");
+  for (const [, span] of outside.matchAll(/`([^`\n]+)`/g)) found.push(span.trim());
+  found.push(...linksIn(outside.replace(/`[^`\n]+`/g, " ")));
+  for (const [path] of outside.replace(/`[^`\n]+`/g, " ").matchAll(/(?<![\w/:])(?:~|\.{0,2})\/[\w@.~-]+(?:\/[\w@.~-]*)*/g)) found.push(path.replace(/[.,;:]+$/, ""));
+  return [...new Set(found.filter((item) => item.length > 2))];
 }
 
 /** Files a message names that exist, relative to the room's directory: what /open offers. */
@@ -838,15 +850,21 @@ export async function runConsole(
     // and a new one opens the questions modal over whatever is on screen.
     let questionRow = "";
     let knowledgeShown: string | null | undefined;
+    let mandateShown: boolean | undefined;
     // Questions already open when the console starts stay in the row; only new ones pop up.
     let popped: Set<number> | null = null;
     const refreshQuestions = async () => {
       try {
         const response = await fetch(`${options.baseUrl}/questions?room=${encodeURIComponent(room)}`);
-        const { questions = [], knowledge = null } = (await response.json()) as {
+        const { questions = [], knowledge = null, mandate = false } = (await response.json()) as {
           questions?: { n: number; messageId: number; text: string }[];
           knowledge?: string | null;
+          mandate?: boolean;
         };
+        if (mandate !== mandateShown) {
+          mandateShown = mandate;
+          mux(driver!, mandate ? ["set-option", "-t", workspace, MANDATE_TAG, "1"] : ["set-option", "-u", "-t", workspace, MANDATE_TAG]);
+        }
         if (knowledge !== knowledgeShown) {
           knowledgeShown = knowledge;
           mux(driver!, knowledge ? ["set-option", "-t", workspace, KB_TAG, knowledge] : ["set-option", "-u", "-t", workspace, KB_TAG]);

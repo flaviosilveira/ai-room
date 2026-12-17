@@ -5,7 +5,7 @@ import { requestApproval } from "./approvals.js";
 import express from "express";
 import type { Express } from "express";
 import { createAiRoomServer } from "./server.js";
-import {
+import { roomMandate,
   agentActiveRooms,
   collectOrphanAttachments,
   createAttachment,
@@ -115,7 +115,7 @@ export function createHttpApp(
       res.status(400).json({ ok: false, error: "query parameter 'room' is required" });
       return;
     }
-    res.json({ ok: true, questions: openQuestions(db, room), knowledge: roomCharter(db, room)?.knowledge ?? null });
+    res.json({ ok: true, questions: openQuestions(db, room), knowledge: roomCharter(db, room)?.knowledge ?? null, mandate: Boolean(roomMandate(db, room)) });
   });
 
   // The human channel. `origin` is set here, server-side, so an agent can never
