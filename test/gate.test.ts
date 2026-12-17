@@ -101,16 +101,63 @@ describe.skipIf(!hasPython)("ai-room gate", { timeout: 30_000 }, () => {
     const prompt = (agent: string, command: string) =>
       run("claude", agent, { hook_event_name: "PermissionRequest", tool_name: "Bash", tool_input: { command } })?.hookSpecificOutput?.decision?.behavior ?? "none";
     expect(claude("git push origin feature", {})).toBe("deny");
-    expect(prompt("claude", "git push origin feature")).toBe("none");
+    expect(prompt("claude", "git push origin feature")).toBe("deny");
     const db = openDb(dbPath);
     const pending = pendingApprovals(db, "r").find((a) => a.action === "git push origin feature")!;
     decideApproval(db, "r", pending.id, true);
     db.close();
     expect(claude("git push origin feature", {})).toBe("allow");
-    expect(prompt("agy", "git push origin feature")).toBe("none");
-    expect(prompt("claude", "git push origin other")).toBe("none");
+    expect(prompt("agy", "git push origin feature")).toBe("deny");
+    expect(prompt("claude", "git push origin other")).toBe("deny");
     expect(prompt("claude", "git push origin feature")).toBe("allow");
-    expect(prompt("claude", "git push origin feature")).toBe("none");
+    expect(prompt("claude", "git push origin feature")).toBe("deny");
+  });
+
+  it("knows a command behind env, a variable or rtk, and sends Claude's own prompts to the console", () => {
+    const repo = path.join(dir, "wrapped");
+    spawnSync("git", ["init", "-q", "-b", "feat/x", repo]);
+    const policy = path.join(dir, "policy-wrapped.json");
+    fs.writeFileSync(policy, JSON.stringify({
+      allow: [], deny: [],
+      ask: ["git push --force-with-lease", "git push * --force-with-lease", "gh pr merge", "psql"],
+      allowIn: { [repo]: ["git push --force-with-lease*", "git push * --force-with-lease*"] },
+    }));
+    const extra = { AI_ROOM_POLICY: policy };
+    const before = (command: string, cwd = repo) =>
+      run("claude", "claude", { tool_name: "Bash", tool_input: { command }, cwd }, extra)?.hookSpecificOutput?.permissionDecision;
+    const prompt = (command: string, env = {}, tool = "Bash") =>
+      run("claude", "claude", { hook_event_name: "PermissionRequest", tool_name: tool, tool_input: { command }, cwd: repo }, { ...extra, ...env })?.hookSpecificOutput?.decision;
+
+    const log = path.join("/private/tmp", "push3.log");
+    const push = `env NODE_OPTIONS=--max-old-space-size=12288 git push --force-with-lease origin feat/x > ${log} 2>&1; echo exit=$?; sed 's/\\x1b\\[[0-9;]*m//g' ${log} | grep -E "error|forced update|->" | head -5`;
+    expect(before(push)).toBe("allow");
+    expect(prompt(push.replace("git push", "rtk git push"))?.behavior).toBe("allow");
+    expect(prompt(`cd ${repo} && rtk git log -n1 && rtk git push --force-with-lease origin feat/x`)?.behavior).toBe("allow");
+
+    for (const command of [
+      "command gh pr merge 3", "env A=1 gh pr merge 3", "PGOPTIONS='-c x=on' psql -c 'select 1'", "timeout 60 rtk proxy psql",
+      "GIT_DIR=/elsewhere/.git git push --force-with-lease origin feat/x", "env A=1 git push --force origin feat/x",
+      'git push --force-with-lease origin "$(cat x)"', "git push --force-with-lease origin feat/x \\' > /etc/x \\'",
+    ]) expect([command, before(command)]).toEqual([command, "deny"]);
+    expect(before("az job list --query '[].{name:name,start:startTime}'")).toBe("allow");
+    expect(before("az job start -n x")).toBe("deny");
+
+    const unforeseen = "gh api repos/o/r/issues -f body=x";
+    expect(before(unforeseen)).toBe("allow");
+    expect(prompt(unforeseen)).toMatchObject({ behavior: "deny", message: expect.stringContaining("Keep working") });
+    const db = openDb(dbPath);
+    decideApproval(db, "r", pendingApprovals(db, "r").find((a) => a.action === unforeseen)!.id, true);
+    db.close();
+    expect(prompt(unforeseen)?.behavior).toBe("allow");
+    expect(prompt("gh api x -f y=z", { AI_ROOM_SKIP_PROMPTS: "" })).toBeUndefined();
+    expect(run("claude", "claude", { hook_event_name: "PermissionRequest", tool_name: "AskUserQuestion", tool_input: { questions: [] } }, extra)).toBeFalsy();
+  });
+
+  it("takes the folder the room was opened in as its workspace", () => {
+    const edit = (file: string) =>
+      run("claude", "claude", { tool_name: "Write", tool_input: { file_path: file, content: "x" }, cwd: path.join(dir, "ws", "repo") }, { CLAUDE_PROJECT_DIR: path.join(dir, "ws") })?.hookSpecificOutput?.permissionDecision;
+    expect(edit(path.join(dir, "ws", "loop", "RUNBOOK.md"))).toBe("allow");
+    expect(edit(path.join(os.homedir(), "elsewhere", "x.md"))).toBe("deny");
   });
 
   it("lets a repository's own push workflow through where allowIn names its folder", () => {
@@ -139,7 +186,7 @@ describe.skipIf(!hasPython)("ai-room gate", { timeout: 30_000 }, () => {
 
     expect(push(alchemy, "git push --force-with-lease")).toBe("allow");
     expect(prompt("rtk git push --force-with-lease")).toBe("allow");
-    expect(prompt("rtk git push --force-with-lease")).toBe("none");
+    expect(prompt("rtk git push --force-with-lease")).toBe("deny");
     expect(push(path.join(alchemy, "wt"), "git push --force-with-lease=refs/heads/feat/x:abc origin feat/x")).toBe("allow");
     expect(push(alchemy, "git status && git push origin feat/x --force-with-lease")).toBe("allow");
     expect(push(alchemy, "git push --force-with-lease origin main")).toBe("deny");

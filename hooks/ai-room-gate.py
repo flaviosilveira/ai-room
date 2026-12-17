@@ -67,7 +67,7 @@ CRITICAL = [
     (re.compile(r"^(rtk\s+)?git\s+push\b.*(\s--force\b|\s-f\b|\b(main|master)\b)"), "a force push or a push to main/master"),
     (re.compile(r"^(rtk\s+)?git\s+push\b.*\s(\+\S|:\S|--delete\b|-d\b|--mirror\b|--prune\b)"),
      "a push that forces a ref with + or deletes remote branches"),
-    (re.compile(r"^(rtk\s+)?az\s+.*\b(create|delete|update|set|start|stop|restart|deploy|scale|purge|import|assign|remove|add|reset|swap)\b"),
+    (re.compile(r"^(rtk\s+)?az\s+(.*\s)?(create|delete|update|set|start|stop|restart|deploy|scale|purge|import|assign|remove|add|reset|swap)(?=[\s-]|$)"),
      "it changes something in Azure"),
 ]
 SSH_OPTIONS_WITH_VALUE = set("bcDEeFIiJLlmOoPpQRSWw")
@@ -81,6 +81,10 @@ LEASE = re.compile(r"--force-with-lease")
 ADMIN_MERGE = re.compile(r"\bgh\s+pr\s+merge\b.*\s--admin\b")
 MAIN = re.compile(r"\b(main|master)\b")
 DESTRUCTIVE_PUSH = re.compile(r"\s(\+\S|:\S|--delete\b|-d\b|--mirror\b|--prune\b)")
+# Variables that point git at another repository, config or transport.
+REDIRECTS_GIT = re.compile(r"\bGIT_(DIR|WORK_TREE|CONFIG\w*|SSH\w*)=")
+QUOTED = re.compile(r"""\\.|"(?:\\.|[^"\\])*"|'[^']*'""", re.S)
+ASSIGNMENT = re.compile(r"^[A-Za-z_]\w*=")
 CHANGES_DIR = re.compile(r"^(cd|pushd|popd)(\s|$)")
 OUTPUT_TO_FILE = re.compile(r"[0-9&]?>>?\s*([^\s|;&<>()]+)")
 SECRET = re.compile(r"\b(A[KS]IA[0-9A-Z]{16})\b|(\b[A-Z0-9_]*(?:SECRET_ACCESS_KEY|SESSION_TOKEN|PASSWORD|PASSWD|TOKEN|API_KEY|SECRET)=[\"']?)([^\s\"'\\]{8,})|(://[^:/@\s]+:)([^@\s/]{4,})(?=@)")
@@ -137,7 +141,9 @@ def allowed_here(command, cwd, policy):
     if not cwd:
         return False
     here = os.path.realpath(cwd)
-    command = HARMLESS.sub(" ", command)
+    command = HARMLESS.sub(" ", literal(command))
+    if REDIRECTS_GIT.search(command):
+        return False
     # Output saved to a scratch or local file is a log, not a hidden command.
     for target in OUTPUT_TO_FILE.findall(command):
         full = os.path.realpath(os.path.join(here, os.path.expanduser(target)))
@@ -191,6 +197,34 @@ def routine(command, cwd, policy):
     return bool(command) and allowed_here(command, cwd, {**policy, "allowIn": rules})
 
 
+def literal(command):
+    """Drops what the shell takes as plain text inside quotes: `grep "a->b"` writes no file."""
+    def plain(match):
+        text = match.group(0)
+        if text[0] == "'":
+            return re.sub(r"[<>`$]", "", text)
+        return re.sub(r"[<>]", "", text) if text[0] == '"' else text
+    return QUOTED.sub(plain, command)
+
+
+def unwrap(tokens):
+    """`env A=1 git push` and `command gh pr merge` are still a push and a merge."""
+    i = 0
+    while i < len(tokens):
+        token, following = tokens[i], tokens[i + 1] if i + 1 < len(tokens) else ""
+        if ASSIGNMENT.match(token) or token in ("env", "nohup", "time"):
+            i += 1
+        elif token == "command" and not following.startswith("-"):
+            i += 1
+        elif token == "rtk" and following in ("proxy", "env", "command"):
+            i += 2 if following == "proxy" else 1
+        elif token in ("timeout", "gtimeout") and following[:1].isdigit():
+            i += 2
+        else:
+            break
+    return tokens[i:] or tokens
+
+
 def parts(command):
     lexer = shlex.shlex(command, posix=True, punctuation_chars=";&|")
     lexer.whitespace_split = True
@@ -202,7 +236,7 @@ def parts(command):
         else:
             current.append(token)
     result.append(current)
-    return [" ".join(p) for p in result if p]
+    return [" ".join(unwrap(p)) for p in result if p]
 
 
 def classify(command, policy):
@@ -349,8 +383,8 @@ def remember_grant(room, agent, subject):
 
 
 def same_call(a, b):
-    """The rtk hook may prefix the command between the gate's check and Claude's prompt."""
-    strip = lambda text: re.sub(r"^rtk\s+", "", text or "")
+    """The rtk hook prefixes every command of a chain between the gate's check and Claude's prompt."""
+    strip = lambda text: re.sub(r"\brtk\s+", "", text or "")
     return strip(a) == strip(b)
 
 
@@ -370,11 +404,33 @@ def subject_of(harness, payload):
 
 
 def permission_request(payload, room, agent):
-    """Claude's own prompt for a call the gate already let through after /allow: answer it once."""
-    if not (room and agent) or not take_grant(room, agent, subject_of("claude", payload)):
+    """
+    Claude's own prompt, which still comes for its settings' "ask" rules. Nobody
+    watches the pane, so it is answered here: yes where the human already said
+    so, and otherwise it becomes a request in the console like any other.
+    """
+    if not (room and agent):
         return
-    log(f"claude {room} {agent} allow: prompt answered for an approved request | {subject_of('claude', payload)[:160]}")
-    print(json.dumps({"hookSpecificOutput": {"hookEventName": "PermissionRequest", "decision": {"behavior": "allow"}}}))
+    _, _, command, cwd, _ = event("claude", payload)
+    subject = subject_of("claude", payload)
+    policy = load_policy()
+    decision = {"behavior": "allow"}
+    if take_grant(room, agent, subject):
+        why = "prompt answered for an approved request"
+    elif command is None:
+        return
+    elif room in policy["trustRooms"] or allowed_here(command, cwd, policy):
+        why = "prompt answered by the human's policy"
+    elif os.environ.get("AI_ROOM_SKIP_PROMPTS") == "1":
+        reason, tier = "Claude's own settings ask for it", "lead" if routine(command, cwd, policy) else "human"
+        allowed, answer = ask_human(room, agent, subject[:500] + input_shown(command, cwd), reason, tier)
+        why = f"prompt answered by request #{answer}" if allowed else "prompt sent to the console"
+        if not allowed:
+            decision = {"behavior": "deny", "message": blocked_message(answer, reason, tier)}
+    else:
+        return
+    log(f"claude {room} {agent} {decision['behavior']}: {why} | {subject[:160]}")
+    print(json.dumps({"hookSpecificOutput": {"hookEventName": "PermissionRequest", "decision": decision}}))
 
 
 def blocked_message(answer, reason, tier):
@@ -446,7 +502,7 @@ def decide(harness, payload, room, agent):
     elif not skipping:
         return ("ask", "agy's own prompt") if harness == "agy" else (None, "")
     elif command is None and EDIT_TOOL.search(tool):
-        roots = [os.path.realpath(p) for p in [*workspaces, cwd or os.getcwd(), *SCRATCH] if p]
+        roots = [os.path.realpath(p) for p in [*workspaces, cwd or os.getcwd(), os.environ.get("CLAUDE_PROJECT_DIR"), *SCRATCH] if p]
         targets = paths_in(args)
         if not targets or all(inside(path, roots) or same_repository(path, cwd or os.getcwd()) for path in targets):
             return "allow", "an edit inside the workspace"
