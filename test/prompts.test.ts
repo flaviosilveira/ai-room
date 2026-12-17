@@ -1,13 +1,12 @@
 import { expect, it } from "vitest";
-import { buildPrompt, listPrompts, PROMPTS } from "../src/prompts.js";
+import { pickPrompt, promptMenu, promptMessage, PROMPTS } from "../src/prompts.js";
 
-it("builds the message from a name, an agent and a subject", () => {
-  expect(Object.keys(PROMPTS)).toHaveLength(9);
-  expect(listPrompts()).toContain("extrair");
-  const message = buildPrompt("Crítica @codex @agy o plano\nda parte 3")!;
-  expect(message).toMatch(/^@codex @agy Não concorde comigo/);
-  expect(message).toMatch(/Assunto: o plano\nda parte 3$/);
-  expect(buildPrompt("decisão")).toContain("estamos conversando");
-  expect(buildPrompt("ext notas.md")).toContain("Assunto: notas.md");
-  for (const unknown of ["", "nada", "e x"]) expect(buildPrompt(unknown)).toBeNull();
+it("picks by number or name and builds the message", () => {
+  expect(promptMenu().split("\n")).toHaveLength(PROMPTS.length);
+  const { prompt, subject } = pickPrompt("2 @codex @agy o plano\nda parte 3")!;
+  expect(prompt.name).toBe("critique");
+  expect(promptMessage(prompt, subject)).toMatch(/^@codex @agy Don't agree with me[\s\S]*Subject: o plano\nda parte 3\n/);
+  expect(promptMessage(prompt, "")).toContain("what we are discussing");
+  expect(pickPrompt("Extract")).toMatchObject({ prompt: { name: "extract" }, subject: "" });
+  for (const unknown of ["", "0", "10", "nothing"]) expect(pickPrompt(unknown)).toBeNull();
 });

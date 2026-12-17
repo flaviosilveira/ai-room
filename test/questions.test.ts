@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { openDb } from "../src/db/index.js";
 import { requestApproval } from "../src/approvals.js";
 import { watchPr } from "../src/prwatch.js";
-import { expireQuestions, openQuestions, questionProblem, roomCharter, roomHistory, setRoomMandate, typeMandate, roomJoin, roomSend } from "../src/store.js";
+import { expireQuestions, openQuestions, questionProblem, roomCharter, roomHistory, roomBriefing, roomSetCharter, setRoomMandate, setStandingMandate, typeMandate, roomJoin, roomSend } from "../src/store.js";
 import { tmuxConfig } from "../src/session.js";
 
 describe("questions for the human", () => {
@@ -187,6 +187,45 @@ describe("merging under a mandate", () => {
       "gh pr merge 13 --repo o/r --squash", "gh pr merge 12 --repo o/other --squash", "gh pr merge 12 --squash",
       `${merge} && git push origin main`, `${merge} --body "$(cat x)"`, `${merge}\ngit push origin main`, "git push origin main", "db-rw x < y.sql",
     ]) expect([action, answer("typed", action)]).toEqual([action, "pending"]);
+  });
+});
+
+describe("the human's standing words for a folder", () => {
+  it("join every mandate there, and only there", async () => {
+    const fs = await import("node:fs");
+    const os = await import("node:os");
+    const path = await import("node:path");
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "airoom-standing-"));
+    const file = path.join(dir, "config.json");
+    fs.writeFileSync(file, JSON.stringify({ defaults: { tools: ["rtk"] } }));
+    process.env.AI_ROOM_CONFIG = file;
+    try {
+      const db = openDb(":memory:");
+      for (const [room, cwd] of [["a", "/w/acme"], ["b", "/w/acme/app"], ["c", "/w/other"]]) {
+        roomJoin(db, { room, agent: "human" });
+        roomJoin(db, { room, agent: "claude", role: "lead" });
+        roomSetCharter(db, { room, cwd });
+      }
+      const last = (room: string) => roomHistory(db, { room }).at(-1)?.content ?? "";
+      expect(setStandingMandate(db, "a", "Deploy once merged.")).toBe("/w/acme");
+      expect(last("a")).toBe("");
+      expect(JSON.parse(fs.readFileSync(file, "utf8")).defaults).toEqual({ tools: ["rtk"] });
+      for (const room of ["a", "b", "c"]) typeMandate(db, room, true);
+      expect(last("a")).toContain("Deploy once merged.");
+      expect(roomBriefing(db, "b", "claude")?.mandateRules).toBe("Deploy once merged.");
+      expect(last("c")).not.toContain("Deploy");
+      setStandingMandate(db, "a", null);
+      expect(last("a")).toContain("no longer apply");
+      typeMandate(db, "b", true);
+      expect(last("b")).not.toContain("Deploy");
+      fs.writeFileSync(file, "{ broken");
+      expect(() => setStandingMandate(db, "a", "x")).toThrow();
+      expect(fs.readFileSync(file, "utf8")).toBe("{ broken");
+      db.close();
+    } finally {
+      delete process.env.AI_ROOM_CONFIG;
+      fs.rmSync(dir, { recursive: true });
+    }
   });
 });
 

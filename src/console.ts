@@ -1,4 +1,4 @@
-import { buildPrompt, listPrompts } from "./prompts.js";
+import { pickPrompt, promptMenu, promptMessage, PROMPTS } from "./prompts.js";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -203,7 +203,8 @@ ${C.bold}Commands${C.reset}
   ${C.bold}/allow [n…|all]${C.reset}    list what agents were stopped from doing; allow those requests once
   ${C.bold}/deny <n…|all>${C.reset}     refuse them
   ${C.bold}/mandate [off]${C.reset}      the room goes to the end and merges its own PRs, asking only for other production changes, secrets and pushes to main; a yes to a [PLAN] turns it on too
-  ${C.bold}/prompt [name] [@agent] [subject]${C.reset}  a ready-made way to ask (critique, compare, extract…); alone, the list and when to use each
+  ${C.bold}/mandate always <words>${C.reset}  your words, such as "deploy once it is all merged", in every mandate in this folder
+  ${C.bold}/prompt${C.reset}            a menu of good ways to ask: find a plan's problems, compare options, get what matters from a text…
   ${C.bold}/skills [filter]${C.reset}    project, user and plugin skills (Tab completes after /)
   ${C.bold}/<skill> @agent text${C.reset}  ask an agent to run a skill (no @: ask the room)
   ${C.bold}/detach${C.reset}            detach from the workspace (agents and room keep running)
@@ -989,8 +990,36 @@ export async function runConsole(
   // --- input ---------------------------------------------------------------
   rl.prompt();
 
+  // Set while /prompt waits for the number, and then for the subject.
+  let choosing: "prompt" | (typeof PROMPTS)[number] | null = null;
+  const askSubject = (prompt: (typeof PROMPTS)[number]) => {
+    emit(rl, `${C.dim}About what? Type or paste it, or a file's path; @agent first asks someone else. Enter = what the room is discussing.${C.reset}`);
+    choosing = prompt;
+  };
+  const sendPrompt = (prompt: (typeof PROMPTS)[number], subject: string) => {
+    const draft = composer.takeAll(subject);
+    const message = promptMessage(prompt, draft.message);
+    emit(rl, `${C.dim}sent: ${message}${C.reset}`);
+    void say({ ...draft, message });
+  };
+
   rl.on("line", (line) => {
     const text = line.trim();
+    const waiting = choosing;
+    choosing = null;
+    if (waiting && !text.startsWith("/")) {
+      if (waiting !== "prompt") {
+        sendPrompt(waiting, text);
+        return rl.prompt();
+      }
+      const picked = pickPrompt(text);
+      if (picked) {
+        if (picked.subject) sendPrompt(picked.prompt, picked.subject);
+        else askSubject(picked.prompt);
+        return rl.prompt();
+      }
+      if (!text) emit(rl, `${C.dim}cancelled${C.reset}`);
+    }
     // Enter with something staged sends it, even with nothing typed. Enter on
     // an empty prompt with nothing staged still does nothing, as before.
     if (!text) {
@@ -1084,14 +1113,13 @@ export async function runConsole(
           break;
         case "prompt": {
           const typed = text.slice("/prompt".length).trim();
-          if (!buildPrompt(typed)) {
-            emit(rl, `${typed ? `${C.warn}no prompt named "${rest[0]}"${C.reset}\n` : ""}${listPrompts()}`);
-            break;
+          const picked = pickPrompt(typed);
+          if (picked?.subject) sendPrompt(picked.prompt, picked.subject);
+          else if (picked) askSubject(picked.prompt);
+          else {
+            emit(rl, `${promptMenu()}\n${C.dim}Type the number (Enter cancels).${C.reset}`);
+            choosing = "prompt";
           }
-          const draft = composer.takeAll(typed);
-          const message = buildPrompt(draft.message) ?? draft.message;
-          emit(rl, `${C.dim}sent: ${message}${C.reset}`);
-          void say({ ...draft, message });
           break;
         }
         case "mandate":
@@ -1099,11 +1127,22 @@ export async function runConsole(
             const db = dbModule.openDb();
             try {
               const word = rest[0]?.toLowerCase() ?? "on";
+              if (word === "always") {
+                const words = composer.takeAll(text.replace(/^\/mandate\s+always\s*/i, "")).message.trim();
+                if (words) {
+                  const folder = store.setStandingMandate(db, room, words === "none" ? null : words);
+                  wakeRoom();
+                  emit(rl, `${C.dim}${words === "none" ? "removed for" : "part of every mandate from now on in"} ${folder}${C.reset}`);
+                } else emit(rl, `${C.dim}${store.standingMandate(db, room) ?? "nothing yet"} · /mandate always <your words> · /mandate always none${C.reset}`);
+                return;
+              }
               if (word === "on" || word === "off") {
                 store.typeMandate(db, room, word === "on");
                 wakeRoom();
               }
-              emit(rl, `${C.dim}mandate ${store.roomMandate(db, room) ? "on" : "off"} · /mandate · /mandate off · /mandate status${C.reset}`);
+              emit(rl, `${C.dim}mandate ${store.roomMandate(db, room) ? "on" : "off"} · /mandate · /mandate off · /mandate status · /mandate always <words>${C.reset}`);
+            } catch (error) {
+              emit(rl, `${C.warn}${error instanceof Error ? error.message : String(error)}${C.reset}`);
             } finally {
               db.close();
             }

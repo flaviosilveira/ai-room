@@ -1,65 +1,87 @@
-/** Ready-made ways to ask, sent from the console with /prompt. They cost nothing until used. */
+/** Ready-made ways to ask, picked from a menu in the console. They cost nothing until used. */
 interface Prompt {
+  name: string;
+  /** The situation, in the human's words: nobody remembers what a name does. */
   when: string;
+  gives: string;
   ask: string;
 }
 
-export const PROMPTS: Record<string, Prompt> = {
-  perguntas: {
-    when: "você sabe o que quer, mas o pedido ainda está vago",
-    ask: "Não responda ainda. Entenda o que eu realmente quero resolver e me faça as 3 perguntas cujas respostas mais melhorariam a sua, todas numa mensagem só, marcada com [WAITS].",
+export const PROMPTS: readonly Prompt[] = [
+  {
+    name: "questions",
+    when: "I'm not sure how to ask for this",
+    gives: "asks you 3 questions first",
+    ask: "Don't answer right away. Work out what I am really trying to solve, then ask me the 3 questions whose answers would improve your answer the most, all in one message marked [WAITS].",
   },
-  critica: {
-    when: "antes de investir numa ideia ou num plano",
-    ask: "Não concorde comigo. Aponte as 5 maiores fraquezas, questione o que estou dando como certo, diga o que falta e o que pode fazer isso dar errado. Da pior para a menos grave, cada uma com o que resolveria.",
+  {
+    name: "critique",
+    when: "I have an idea or a plan and want its problems",
+    gives: "5 weaknesses, worst first, each with a fix",
+    ask: "Don't agree with me. Find the 5 biggest weaknesses, challenge what I take for granted, point out what is missing and say what could make it fail. Worst first, each with what would fix it.",
   },
-  inverso: {
-    when: "você sabe o resultado, mas não o caminho",
-    ask: "Comece por este resultado e volte até hoje: passos, ferramentas, decisões e marcos necessários. Depois mostre o caminho mais curto a partir de onde estamos.",
+  {
+    name: "path",
+    when: "I know the result I want, not how to get there",
+    gives: "the steps, worked back from the end",
+    ask: "Start from this result and work backward: the steps, tools, decisions and milestones it needs, then the shortest path from where we are today.",
   },
-  especialista: {
-    when: "quer saber se a abordagem está no nível de quem faz isso há anos",
-    ask: "Avalie a abordagem atual como faria um dos melhores especialistas da área: onde iniciantes erram, o que gente experiente faz diferente e o que mudar primeiro aqui.",
+  {
+    name: "decide",
+    when: "I'm torn between options",
+    gives: "a comparison table and a pick",
+    ask: "Compare the options in a small table: my priorities, risks, what each one gives up and the long-term effect. Then say which one you would pick and what would change your mind.",
   },
-  decisao: {
-    when: "está entre duas ou mais opções",
-    ask: "Compare as opções numa tabela curta: minhas prioridades, riscos, do que cada uma abre mão e o efeito a longo prazo. Depois diga qual você escolheria e o que faria você mudar de ideia.",
+  {
+    name: "expert",
+    when: "I want to know if we are doing this well",
+    gives: "what a top expert would change first",
+    ask: "Judge the current approach as one of the best experts in this field would: where beginners go wrong, what experienced people do differently, and what to change first here.",
   },
-  oportunidades: {
-    when: "procura ideias, sem tarefa definida",
-    ask: "Encontre até 10 oportunidades que a maioria não vê aqui. Para cada uma: por que existe, quem pagaria ou ganharia com ela e o jeito mais barato de testar. Da melhor para a pior; poucas boas valem mais que dez fracas.",
+  {
+    name: "extract",
+    when: "I have a long text or meeting and want what matters",
+    gives: "key ideas, hidden assumptions, what to use now",
+    ask: "Don't just summarize. Pull out the most valuable ideas, the hidden assumptions, what goes against common sense and what I can apply right away. Say where in the material each one comes from.",
   },
-  aprender: {
-    when: "quer dominar um assunto",
-    ask: "Monte um jeito rápido de eu aprender isto: primeiro o que dá mais vantagem prática, exercícios curtos que me façam lembrar, quando revisar e um projeto real para praticar.",
+  {
+    name: "routine",
+    when: "I keep having to remember to do this",
+    gives: "a system that runs by itself",
+    ask: "Design a repeatable system for this instead of tips: what triggers it, the steps, the checkpoints, how we notice it stopped working and the number that shows progress. Automate what can be automated.",
   },
-  sistema: {
-    when: "quer transformar em rotina algo que hoje depende de lembrar",
-    ask: "Desenhe um sistema repetível para isto, em vez de dicas: o que dispara, os passos, os pontos de checagem, como perceber que parou de funcionar e o número que mostra progresso. Automatize o que der.",
+  {
+    name: "ideas",
+    when: "I'm looking for opportunities",
+    gives: "up to 10, with who gains and how to test each",
+    ask: "Find up to 10 opportunities most people miss here. For each: why it exists, who would pay for it or gain from it, and the cheapest way to test it. Best first; fewer good ones beat ten weak ones.",
   },
-  extrair: {
-    when: "tem um texto, reunião ou documento longo e quer o que importa",
-    ask: "Não faça só um resumo. Tire as ideias mais valiosas, as suposições escondidas, o que contraria o senso comum e o que posso aplicar já. Diga de que parte do material veio cada coisa.",
+  {
+    name: "learn",
+    when: "I want to learn something fast",
+    gives: "a study plan with practice",
+    ask: "Build me a way to learn this fast: what gives the biggest practical advantage first, short exercises that make me recall it, when to review, and one real project to practice on.",
   },
-};
+];
 
-const plain = (text: string) => text.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase();
-
-export function listPrompts(): string {
-  const width = Math.max(...Object.keys(PROMPTS).map((name) => name.length));
-  return [
-    ...Object.entries(PROMPTS).map(([name, { when }]) => `  ${name.padEnd(width)}  ${when}`),
-    "  /prompt <nome> [@agente] [assunto ou arquivo] · sem assunto, vale para o que está em conversa",
-  ].join("\n");
+export function promptMenu(): string {
+  const width = Math.max(...PROMPTS.map(({ when }) => when.length));
+  return PROMPTS.map(({ when, gives }, i) => `  ${i + 1}  ${when.padEnd(width)}  → ${gives}`).join("\n");
 }
 
-/** The message to send for what was typed after /prompt, or null when no prompt has that name. */
-export function buildPrompt(typed: string): string | null {
-  const [, name = "", to = "", subject = ""] = /^(\S+)\s*((?:@\S+\s*)*)([\s\S]*)$/.exec(typed.trim()) ?? [];
-  const wanted = plain(name);
-  const matches = wanted ? Object.keys(PROMPTS).filter((key) => key.startsWith(wanted)) : [];
-  const key = matches.find((match) => match === wanted) ?? (matches.length === 1 ? matches[0] : undefined);
-  if (!key) return null;
-  const about = subject.trim() ? `\n\nAssunto: ${subject.trim()}` : "\n\nAssunto: o que estamos conversando nesta sala.";
-  return `${to.trim() ? `${to.trim()} ` : ""}${PROMPTS[key].ask} Só responda, sem mudar nada.${about}`;
+/** By its number in the menu or by name; the rest of what was typed is the subject. */
+export function pickPrompt(typed: string): { prompt: Prompt; subject: string } | null {
+  const [, word = "", subject = ""] = /^(\S+)\s*([\s\S]*)$/.exec(typed.trim()) ?? [];
+  const prompt = PROMPTS[Number(word) - 1] ?? PROMPTS.find(({ name }) => name === word.toLowerCase());
+  return prompt ? { prompt, subject } : null;
+}
+
+/** A subject that starts with @agent goes to that agent instead of the lead. */
+export function promptMessage(prompt: Prompt, typed: string): string {
+  const [, to = "", subject = ""] = /^((?:@\S+\s*)*)([\s\S]*)$/.exec(typed.trim()) ?? [];
+  return [
+    `${to.trim() ? `${to.trim()} ` : ""}${prompt.ask} Only answer; change nothing.`,
+    subject.trim() ? `Subject: ${subject.trim()}` : "Subject: what we are discussing in this room.",
+    subject.trim() ? "Write the answer in the language the subject is written in." : "Write the answer in the language I have been using in this room.",
+  ].join("\n\n");
 }

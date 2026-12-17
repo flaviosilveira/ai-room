@@ -178,6 +178,8 @@ export interface RoomCharter {
 
 /** The charter as delivered to one specific agent on join. */
 export interface AgentBriefing extends RoomCharter {
+  /** The human's standing words for every mandate in this folder; present while the mandate is on. */
+  mandateRules?: string;
   you: RosterEntry | null;
   teammates: RosterEntry[];
 }

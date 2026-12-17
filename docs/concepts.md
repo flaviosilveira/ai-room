@@ -152,7 +152,8 @@ after `/` completes them:
 | `/panes` · `/hide <pane>` · `/show <pane>` | Lists, hides and shows workspace panes |
 | `/remove <agent>` · `/add <agent> [role]` | Takes an agent out · brings one in |
 | `/mandate [off]` | The room goes to the end and merges the pull requests it follows, asking only for other production changes, secrets and pushes to main. A plain yes to a `[PLAN]` question turns it on too, without merges past branch protection (`--admin`); a yes with conditions does not, and the next plan turns it off |
-| `/prompt [name] [@agent] [subject]` | Sends a ready-made way to ask: critique, decision table, expert view, extraction and more. Alone, it lists them and when to use each |
+| `/mandate always <words>` | Your words, written once, in every mandate of rooms in this folder, typed or by a yes to a plan: "deploy to production once everything is merged, then post the release message". They win over the general rule. `none` removes them; kept in config.json under `mandate` |
+| `/prompt` | A menu of good ways to ask, by situation: find a plan's problems, compare options, get what matters from a long text. Pick a number, then say about what. `/prompt 2 <subject>` skips the questions |
 | `/fresh <agent>` | Empties an idle agent's context; it rejoins and reads the room's summary. Asks the lead to update a summary that is far behind first (`/fresh <agent> now` skips that) |
 | `/skills [filter]` · `/<skill> @agent text` | Lists skills · asks an agent to run one |
 | `/detach` | Detaches the workspace; agents and room keep running |

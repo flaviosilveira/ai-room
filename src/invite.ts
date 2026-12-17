@@ -1,3 +1,4 @@
+import { expandHome, folderSetting } from "./folders.js";
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
@@ -194,20 +195,9 @@ export function joinPrompt(room: string, agent: string, harness = harnessFor(age
  * `{"env": {"~/dev/acme": {"CLAUDE_CONFIG_DIR": "~/.claude-acme"}}}` signs
  * Claude in with another account there. The deepest matching folder wins.
  */
-export function folderEnv(cwd: string, file = process.env.AI_ROOM_CONFIG || path.join(os.homedir(), ".ai-room", "config.json")): Record<string, string> {
-  const expand = (value: string) => (value.startsWith("~/") ? path.join(os.homedir(), value.slice(2)) : value);
-  try {
-    const byFolder = (JSON.parse(fs.readFileSync(file, "utf8")) as { env?: Record<string, Record<string, string>> }).env ?? {};
-    const here = path.resolve(cwd);
-    const match = Object.keys(byFolder)
-      .map((folder) => ({ folder, full: path.resolve(expand(folder)) }))
-      .filter(({ full }) => here === full || here.startsWith(full + path.sep))
-      .sort((a, b) => b.full.length - a.full.length)[0];
-    if (!match) return {};
-    return Object.fromEntries(Object.entries(byFolder[match.folder]).filter(([, v]) => typeof v === "string").map(([k, v]) => [k, expand(v)]));
-  } catch {
-    return {};
-  }
+export function folderEnv(cwd: string, file?: string): Record<string, string> {
+  const env = folderSetting<Record<string, string>>("env", cwd, file) ?? {};
+  return Object.fromEntries(Object.entries(env).filter(([, v]) => typeof v === "string").map(([k, v]) => [k, expandHome(v)]));
 }
 
 /**

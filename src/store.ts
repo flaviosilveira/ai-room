@@ -2,6 +2,7 @@ import { randomBytes } from "node:crypto";
 import fs from "node:fs";
 import type Database from "better-sqlite3";
 import { MAX_ATTACHMENTS_PER_MESSAGE, attachmentRoot, blobPath, displayName, storeBlob } from "./attachments.js";
+import { folderSetting, setFolderSetting } from "./folders.js";
 import { resolveConvention, resolveTool } from "./presets.js";
 import { PANE_WOKEN, harnessFor } from "./invite.js";
 import { paneForAgent, workspaceName } from "./session.js";
@@ -346,7 +347,7 @@ export function roomSend(
     roomSend(db, {
       room: params.room,
       agent: "ai-room",
-      message: `[MANDATE ON] The human approved plan #${plan.n}: carry it to the end without asking, merging this room's own pull requests included where the repository's rules let you: ${MERGE_FORM}. Other production changes, secrets and pushes to main still wait for them; for anything else decide, note it as [DECISION], and keep going. (/mandate off takes it back.)`,
+      message: `[MANDATE ON] The human approved plan #${plan.n}: carry it to the end without asking, merging this room's own pull requests included where the repository's rules let you: ${MERGE_FORM}. Other production changes, secrets and pushes to main still wait for them; for anything else decide, note it as [DECISION], and keep going. (/mandate off takes it back.)${standing(db, params.room)}`,
     });
   }
 
@@ -1401,6 +1402,35 @@ export function roomMandate(db: Database.Database, room: string): Mandate | null
 
 const MERGE_FORM = "`gh pr merge <number> --repo <owner/name> --squash --match-head-commit <sha>`, alone in its command";
 
+/** What the human wrote once for every mandate in this room's folder, such as who may deploy. */
+export function standingMandate(db: Database.Database, room: string): string | null {
+  const row = db.prepare(`SELECT cwd FROM room_profiles WHERE room = ?`).get(room) as { cwd: string | null } | undefined;
+  const text = row?.cwd ? folderSetting<string>("mandate", row.cwd) : undefined;
+  return typeof text === "string" && text.trim() ? text.trim() : null;
+}
+
+/** Saves it for the room's folder; null takes it away. Rooms already under a mandate there hear it from their own console. */
+export function setStandingMandate(db: Database.Database, room: string, text: string | null): string {
+  const row = db.prepare(`SELECT cwd FROM room_profiles WHERE room = ?`).get(room) as { cwd: string | null } | undefined;
+  if (!row?.cwd) throw new Error("this room has no folder: open it with ai-room open");
+  setFolderSetting("mandate", row.cwd, text);
+  if (roomMandate(db, room)) {
+    roomSend(db, {
+      room,
+      agent: "human",
+      origin: "human",
+      message: text ? `[MANDATE] This is part of it from now on: ${text}` : "[MANDATE] My standing words for this folder no longer apply.",
+    });
+  }
+  return row.cwd;
+}
+
+/** The human's standing words come last and win over the general rule before them. */
+const standing = (db: Database.Database, room: string) => {
+  const text = standingMandate(db, room);
+  return text ? `\n\nThe human's standing words for rooms in this folder, which go before the rules above: ${text}` : "";
+};
+
 /** Turns the mandate on or off as the human typed it, and tells the room. */
 export function typeMandate(db: Database.Database, room: string, on: boolean): void {
   setRoomMandate(db, room, on ? "typed" : null);
@@ -1409,7 +1439,7 @@ export function typeMandate(db: Database.Database, room: string, on: boolean): v
     agent: "human",
     origin: "human",
     message: on
-      ? `[MANDATE ON] Carry the work to the end without asking me, merging this room's own pull requests included: ${MERGE_FORM}, once its checks are green and the findings answered. Where the repository asks for an approval, wait for it; go around that only if I told you to in this room. Other production changes, secrets and pushes to main still wait for me; for anything else decide, note it as [DECISION], and keep going.`
+      ? `[MANDATE ON] Carry the work to the end without asking me, merging this room's own pull requests included: ${MERGE_FORM}, once its checks are green and the findings answered. Where the repository asks for an approval, wait for it; go around that only if I told you to in this room. Other production changes, secrets and pushes to main still wait for me; for anything else decide, note it as [DECISION], and keep going.${standing(db, room)}`
       : "[MANDATE OFF] Ask me again before what is not routine.",
   });
 }
@@ -1439,6 +1469,7 @@ export function roomBriefing(
   const you = charter.roster.find((entry) => entry.agent === agent) ?? null;
   return {
     ...charter,
+    ...(charter.mandate && standingMandate(db, room) ? { mandateRules: standingMandate(db, room)! } : {}),
     you,
     teammates: charter.roster.filter((entry) => entry.agent !== agent),
   };
