@@ -61,5 +61,5 @@ export function buildPrompt(typed: string): string | null {
   const key = matches.find((match) => match === wanted) ?? (matches.length === 1 ? matches[0] : undefined);
   if (!key) return null;
   const about = subject.trim() ? `\n\nAbout: ${subject.trim()}` : "\n\nAbout what we are discussing in this room.";
-  return `${to.trim() ? `${to.trim()} ` : ""}${PROMPTS[key].ask} Only answer, in the language I write in here; change nothing.${about}`;
+  return `${to.trim() ? `${to.trim()} ` : ""}${PROMPTS[key].ask} Only answer; change nothing.${about}\n\nAnswer in the language of my own words in this room, not of this ready-made text.`;
 }
