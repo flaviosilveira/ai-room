@@ -1409,7 +1409,7 @@ export function typeMandate(db: Database.Database, room: string, on: boolean): v
     agent: "human",
     origin: "human",
     message: on
-      ? `[MANDATE ON] Carry the work to the end without asking me, merging this room's own pull requests included: ${MERGE_FORM}, once its checks are green and the findings answered. Add --admin only where I told you in this room to use the break glass. Other production changes, secrets and pushes to main still wait for me; for anything else decide, note it as [DECISION], and keep going.`
+      ? `[MANDATE ON] Carry the work to the end without asking me, merging this room's own pull requests included: ${MERGE_FORM}, once its checks are green and the findings answered. Where the repository asks for an approval, wait for it; go around that only if I told you to in this room. Other production changes, secrets and pushes to main still wait for me; for anything else decide, note it as [DECISION], and keep going.`
       : "[MANDATE OFF] Ask me again before what is not routine.",
   });
 }

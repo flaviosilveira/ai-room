@@ -1,3 +1,4 @@
+import { buildPrompt, listPrompts } from "./prompts.js";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -202,6 +203,7 @@ ${C.bold}Commands${C.reset}
   ${C.bold}/allow [n…|all]${C.reset}    list what agents were stopped from doing; allow those requests once
   ${C.bold}/deny <n…|all>${C.reset}     refuse them
   ${C.bold}/mandate [off]${C.reset}      the room goes to the end and merges its own PRs, asking only for other production changes, secrets and pushes to main; a yes to a [PLAN] turns it on too
+  ${C.bold}/prompt [name] [@agent] [subject]${C.reset}  a ready-made way to ask (critique, compare, extract…); alone, the list and when to use each
   ${C.bold}/skills [filter]${C.reset}    project, user and plugin skills (Tab completes after /)
   ${C.bold}/<skill> @agent text${C.reset}  ask an agent to run a skill (no @: ask the room)
   ${C.bold}/detach${C.reset}            detach from the workspace (agents and room keep running)
@@ -227,7 +229,7 @@ alone; start it with @codex (or @codex @agy) for someone else, @all for everyone
  * what leaves the console is one message with its line breaks intact.
  */
 export const CONSOLE_COMMANDS = [
-  "attach", "agents", "all", "who", "panes", "hide", "show", "remove", "add", "fresh", "approve", "allow", "deny", "mandate", "skills", "reload",
+  "attach", "agents", "all", "who", "panes", "hide", "show", "remove", "add", "fresh", "approve", "allow", "deny", "mandate", "prompt", "skills", "reload",
   "detach", "close", "paste", "file", "open", "clear", "usage", "kb", "help", "quit",
 ];
 
@@ -1080,6 +1082,18 @@ export async function runConsole(
             }
           });
           break;
+        case "prompt": {
+          const typed = text.slice("/prompt".length).trim();
+          if (!buildPrompt(typed)) {
+            emit(rl, `${typed ? `${C.warn}no prompt named "${rest[0]}"${C.reset}\n` : ""}${listPrompts()}`);
+            break;
+          }
+          const draft = composer.takeAll(typed);
+          const message = buildPrompt(draft.message) ?? draft.message;
+          emit(rl, `${C.dim}sent: ${message}${C.reset}`);
+          void say({ ...draft, message });
+          break;
+        }
         case "mandate":
           void Promise.all([import("./store.js"), import("./db/index.js")]).then(([store, dbModule]) => {
             const db = dbModule.openDb();
