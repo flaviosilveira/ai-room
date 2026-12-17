@@ -7,39 +7,39 @@ interface Prompt {
 export const PROMPTS: Record<string, Prompt> = {
   perguntas: {
     when: "você sabe o que quer, mas o pedido ainda está vago",
-    ask: "Don't answer right away. Work out what I am really trying to solve, then ask me the 3 questions whose answers would improve your answer the most, all in one message marked [WAITS].",
+    ask: "Não responda ainda. Entenda o que eu realmente quero resolver e me faça as 3 perguntas cujas respostas mais melhorariam a sua, todas numa mensagem só, marcada com [WAITS].",
   },
   critica: {
     when: "antes de investir numa ideia ou num plano",
-    ask: "Don't agree with me. Find the 5 biggest weaknesses, challenge what I take for granted, point out what is missing and say what could make it fail. Worst first, each with what would fix it.",
+    ask: "Não concorde comigo. Aponte as 5 maiores fraquezas, questione o que estou dando como certo, diga o que falta e o que pode fazer isso dar errado. Da pior para a menos grave, cada uma com o que resolveria.",
   },
   inverso: {
     when: "você sabe o resultado, mas não o caminho",
-    ask: "Start from this result and work backward: the steps, tools, decisions and milestones it needs, then the shortest path from where we are today.",
+    ask: "Comece por este resultado e volte até hoje: passos, ferramentas, decisões e marcos necessários. Depois mostre o caminho mais curto a partir de onde estamos.",
   },
   especialista: {
     when: "quer saber se a abordagem está no nível de quem faz isso há anos",
-    ask: "Judge the current approach as one of the best experts in this field would: where beginners go wrong, what experienced people do differently, and what to change first here.",
+    ask: "Avalie a abordagem atual como faria um dos melhores especialistas da área: onde iniciantes erram, o que gente experiente faz diferente e o que mudar primeiro aqui.",
   },
   decisao: {
     when: "está entre duas ou mais opções",
-    ask: "Compare the options in a small table: my priorities, risks, what each one gives up and the long-term effect. Then say which one you would pick and what would change your mind.",
+    ask: "Compare as opções numa tabela curta: minhas prioridades, riscos, do que cada uma abre mão e o efeito a longo prazo. Depois diga qual você escolheria e o que faria você mudar de ideia.",
   },
   oportunidades: {
     when: "procura ideias, sem tarefa definida",
-    ask: "Find up to 10 opportunities most people miss here. For each: why it exists, who would pay for it or gain from it, and the cheapest way to test it. Best first; fewer good ones beat ten weak ones.",
+    ask: "Encontre até 10 oportunidades que a maioria não vê aqui. Para cada uma: por que existe, quem pagaria ou ganharia com ela e o jeito mais barato de testar. Da melhor para a pior; poucas boas valem mais que dez fracas.",
   },
   aprender: {
     when: "quer dominar um assunto",
-    ask: "Build me a way to learn this fast: what gives the biggest practical advantage first, short exercises that make me recall it, when to review, and one real project to practice on.",
+    ask: "Monte um jeito rápido de eu aprender isto: primeiro o que dá mais vantagem prática, exercícios curtos que me façam lembrar, quando revisar e um projeto real para praticar.",
   },
   sistema: {
     when: "quer transformar em rotina algo que hoje depende de lembrar",
-    ask: "Design a repeatable system for this instead of tips: what triggers it, the steps, the checkpoints, how we notice it stopped working and the number that shows progress. Automate what can be automated.",
+    ask: "Desenhe um sistema repetível para isto, em vez de dicas: o que dispara, os passos, os pontos de checagem, como perceber que parou de funcionar e o número que mostra progresso. Automatize o que der.",
   },
   extrair: {
     when: "tem um texto, reunião ou documento longo e quer o que importa",
-    ask: "Don't just summarize. Pull out the most valuable ideas, the hidden assumptions, what goes against common sense and what I can apply right away. Say where in the material each one comes from.",
+    ask: "Não faça só um resumo. Tire as ideias mais valiosas, as suposições escondidas, o que contraria o senso comum e o que posso aplicar já. Diga de que parte do material veio cada coisa.",
   },
 };
 
@@ -60,6 +60,6 @@ export function buildPrompt(typed: string): string | null {
   const matches = wanted ? Object.keys(PROMPTS).filter((key) => key.startsWith(wanted)) : [];
   const key = matches.find((match) => match === wanted) ?? (matches.length === 1 ? matches[0] : undefined);
   if (!key) return null;
-  const about = subject.trim() ? `\n\nAbout: ${subject.trim()}` : "\n\nAbout what we are discussing in this room.";
-  return `${to.trim() ? `${to.trim()} ` : ""}${PROMPTS[key].ask} Only answer; change nothing.${about}\n\nAnswer in the language of my own words in this room, not of this ready-made text.`;
+  const about = subject.trim() ? `\n\nAssunto: ${subject.trim()}` : "\n\nAssunto: o que estamos conversando nesta sala.";
+  return `${to.trim() ? `${to.trim()} ` : ""}${PROMPTS[key].ask} Só responda, sem mudar nada.${about}`;
 }
