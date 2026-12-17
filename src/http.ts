@@ -23,6 +23,8 @@ import { VERSION } from "./version.js";
 import { TOOL_CATALOG } from "./catalog.js";
 import { RoomWaitRegistry, withWaitLiveness } from "./wait.js";
 import { WakeService } from "./wake.js";
+import { QUOTA_POLL_MS, QuotaMonitor, agyUsage } from "./quota.js";
+import { agentPanes } from "./session.js";
 import { PR_POLL_MS, ghFetchPr, ghViewer, pollPrWatches } from "./prwatch.js";
 
 export function createHttpApp(
@@ -159,6 +161,29 @@ export function createHttpApp(
     }
   }, 60_000);
   questionTimer.unref();
+
+  const quota = new QuotaMonitor(db, {
+    panes: agentPanes,
+    agyUsage,
+    onMessage: (room) => {
+      waitRegistry.notify(room);
+      wakeService.wakeRoom(db, room);
+    },
+  });
+  let checkingQuota = false;
+  const quotaTimer = setInterval(() => {
+    if (checkingQuota) return;
+    checkingQuota = true;
+    quota
+      .check()
+      .catch(() => {
+        /* retried on the next tick */
+      })
+      .finally(() => {
+        checkingQuota = false;
+      });
+  }, QUOTA_POLL_MS);
+  quotaTimer.unref();
 
   let polling = false;
   let viewer = "";

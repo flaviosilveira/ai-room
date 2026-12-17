@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import type Database from "better-sqlite3";
-import { roomSend } from "./store.js";
+import { reachableAgent, roomSend } from "./store.js";
 
 /**
  * An idle agent sleeps until its room gets a message, so nothing on GitHub
@@ -104,6 +104,18 @@ export function listPrWatches(db: Database.Database, room: string): Array<{ agen
   return db.prepare(`SELECT agent, repo, number FROM pr_watches WHERE room = ? ORDER BY created_at`).all(room) as Array<{ agent: string; repo: string; number: number }>;
 }
 
+const WAITING_ON_REVIEW = "waiting on a human review: ask a reviewer by name";
+
+/**
+ * Every merge into the base makes GitHub work out mergeability again, and it
+ * says UNKNOWN meanwhile. Read as "no conflict", that announced the same old
+ * conflict after each merge.
+ */
+function settled(before: PrSnapshot | null, after: PrSnapshot): PrSnapshot {
+  if (!before || after.head !== before.head || after.mergeable !== "UNKNOWN") return after;
+  return { ...after, mergeable: before.mergeable, mergeState: before.mergeState };
+}
+
 const conflicting = (pr: PrSnapshot) => pr.mergeable === "CONFLICTING" || pr.mergeState === "DIRTY";
 const ciGreen = (pr: PrSnapshot) => !pr.failing.length && !pr.pending;
 const ready = (pr: PrSnapshot) =>
@@ -165,29 +177,11 @@ export function nextSteps(pr: PrSnapshot, number: number, repo: string): string[
   }
   if (pr.reviewDecision === "CHANGES_REQUESTED") steps.push("changes requested: once addressed, reply and re-request that reviewer (gh pr edit --add-reviewer)");
   else if (pr.reviewDecision === "REVIEW_REQUIRED" && ciGreen(pr) && !pr.openThreads?.length) {
-    steps.push("waiting on a human review: ask a reviewer by name");
+    steps.push(WAITING_ON_REVIEW);
   }
   if (ready(pr) && preppie) steps.push("ready: run /aspen:review and hand the merge call to the human; never merge it yourself");
   else if (ready(pr)) steps.push(`ready: add it to the merge queue (gh pr merge ${number} --repo ${repo}) and follow it until MERGED`);
   return steps;
-}
-
-/**
- * The agent that asked for a watch may have left the room since, and a nudge
- * addressed to it then wakes nobody. Hand the watch to someone who can still
- * be woken; with no one, the whole room and the human get it.
- */
-function reachableAgent(db: Database.Database, room: string, agent: string): string | null {
-  const reachable = `(status != 'done' OR (wake_kind IS NOT NULL AND wake_id IS NOT NULL))`;
-  if (db.prepare(`SELECT 1 FROM participants WHERE room = ? AND agent = ? AND ${reachable}`).get(room, agent)) return agent;
-  const other = db
-    .prepare(
-      `SELECT agent FROM participants
-       WHERE room = ? AND agent NOT IN (?, 'human') AND wake_kind IS NOT NULL AND wake_id IS NOT NULL
-       ORDER BY last_seen_at DESC LIMIT 1`
-    )
-    .get(room, GITHUB_AGENT) as { agent: string } | undefined;
-  return other?.agent ?? null;
 }
 
 export interface PollOptions {
@@ -214,6 +208,7 @@ export async function pollPrWatches(
       continue;
     }
     const before = watch.snapshot ? (JSON.parse(watch.snapshot) as PrSnapshot) : null;
+    after = settled(before, after);
     const done = after.state === "MERGED" || after.state === "CLOSED";
     const label = `${watch.repo}#${watch.number}`;
 
@@ -251,7 +246,7 @@ export async function pollPrWatches(
     let nudgedAt = pushed ? null : watch.nudged_at;
     let nudges = pushed ? 0 : watch.nudges;
 
-    const owner = reachableAgent(db, watch.room, watch.agent);
+    const owner = reachableAgent(db, watch.room, watch.agent, now());
     if (owner && owner !== watch.agent) {
       // A new owner starts with fresh nudges: the old ones reached nobody.
       db.prepare(`UPDATE pr_watches SET agent = ? WHERE room = ? AND repo = ? AND number = ?`).run(owner, watch.room, watch.repo, watch.number);
@@ -260,11 +255,19 @@ export async function pollPrWatches(
       nudgedAt = null;
     }
     const recipients = owner ? [owner] : [];
+    const onlyReview = steps.length === 1 && steps[0] === WAITING_ON_REVIEW;
 
     if (changes.length) {
       const todo = steps.length ? `\nTo merge it:\n- ${steps.join("\n- ")}` : "";
       if (!send(`${label} changed: ${changes.join("; ")}.${todo}\nAct under the project's PR rules.`, recipients)) continue;
       nudgedAt = now();
+      if (!onlyReview) nudges = Math.min(nudges, PR_NUDGES_BEFORE_HUMAN);
+    } else if (onlyReview && nudges <= PR_NUDGES_BEFORE_HUMAN && now() - Math.max(headSince, nudgedAt ?? 0) >= PR_STALL_MS) {
+      // Nothing an agent can do: the reviewer was asked when CI went green.
+      const minutes = Math.round((now() - headSince) / 60000);
+      if (!send(`${label} has waited ${minutes} min for a human review. Nothing else blocks it.`, ["human"])) continue;
+      nudgedAt = now();
+      nudges = PR_NUDGES_BEFORE_HUMAN + 1;
     } else if (steps.length && nudges <= PR_NUDGES_BEFORE_HUMAN && now() - Math.max(headSince, nudgedAt ?? 0) >= PR_STALL_MS) {
       const minutes = Math.round((now() - headSince) / 60000);
       const escalate = nudges === PR_NUDGES_BEFORE_HUMAN;

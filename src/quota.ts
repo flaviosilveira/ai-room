@@ -1,0 +1,352 @@
+import { execFile } from "node:child_process";
+import os from "node:os";
+import path from "node:path";
+import type Database from "better-sqlite3";
+import { harnessFor } from "./invite.js";
+import { readPane } from "./live.js";
+import { workspaceName, type AgentPane } from "./session.js";
+import { outOfQuota, paneWakeId, reachableAgent, roomSend } from "./store.js";
+import { recentContexts, type ContextSize } from "./usage.js";
+
+/**
+ * A plan that runs out stops an agent without a word: the turn ends on an error
+ * only its own pane shows, and the room keeps counting on it. The server reads
+ * that error, tells the room, and wakes the agent when the plan is back.
+ */
+
+export const QUOTA_POLL_MS = 60_000;
+export const CONTEXT_WARN_TOKENS = Number(process.env.AI_ROOM_CONTEXT_WARN) || 250_000;
+const LOW_PERCENT = 10;
+const CONTEXT_EVERY_MS = 5 * 60_000;
+const AGY_USAGE_EVERY_MS = 10 * 60_000;
+const UNKNOWN_RESET_MS = 60 * 60_000;
+/** A room nobody used for a day is not told about a plan. */
+const ACTIVE_ROOM_MS = 24 * 60 * 60_000;
+const GITHUB_AND_SERVER = new Set(["github", "ai-room", "human"]);
+
+const MONTHS = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
+const CLOCK = String.raw`(?:([A-Z][a-z]{2}) (\d{1,2})(?:st|nd|rd|th)?(?:, (\d{4}))?,? (?:at )?)?(\d{1,2})(?::(\d{2}))?\s?([ap]m)`;
+const AGY_OUT = /quota reached\.(?:(?!quota reached\.).)*?Resets in (?:(\d+)h)?(?:(\d+)m)?(?:(\d+)s)?(?:\.? Error ID: \S+)?/gi;
+const CODEX_OUT = new RegExp(String.raw`■ You['’]ve hit your usage limit.*?(?:try again (?:at|in) ${CLOCK}|$)`, "gi");
+const CLAUDE_OUT = new RegExp(String.raw`You['’]ve hit your (?:[\w-]+ )?limit · resets ${CLOCK}`, "gi");
+const LOW = [/less than (\d+)% of your \S+ limit left/gi, /used (\d+)% of your \S+ limit/gi];
+
+export interface QuotaReading {
+  /** The error itself; the same one still on screen later is not a new one. */
+  notice?: string;
+  /** When the plan is back, if the error says. */
+  until?: number;
+  /** Percent left, when the harness is warning about it. */
+  left?: number;
+}
+
+/** What was printed since the last prompt someone sent; the composer at the bottom is not one. */
+function lastTurn(text: string): string {
+  const lines = text.split("\n").filter((line) => line.trim());
+  const prompts = lines.flatMap((line, index) => (/^\s*[>❯›](\s|$)/.test(line) ? [index] : []));
+  prompts.pop();
+  const sent = prompts.filter((index) => /^\s*[>❯›]\s+(?!\/|\d+\. )\S/.test(lines[index])).pop() ?? 0;
+  return lines.slice(sent).join(" ").replace(/\s+/g, " ");
+}
+
+/** The harnesses print their reset in this machine's own timezone. */
+function clockTime(parts: (string | undefined)[], now: number): number | undefined {
+  const [month, day, year, hour, minute, half] = parts;
+  if (!hour || !half) return undefined;
+  const at = new Date(now);
+  const hours = (Number(hour) % 12) + (half.toLowerCase() === "pm" ? 12 : 0);
+  if (month && day) at.setFullYear(year ? Number(year) : at.getFullYear(), MONTHS.indexOf(month.toLowerCase()), Number(day));
+  at.setHours(hours, Number(minute ?? 0), 0, 0);
+  if (!month && at.getTime() <= now) at.setDate(at.getDate() + 1);
+  // "Jan 2" read in December.
+  if (month && !year && now - at.getTime() > 180 * 86_400_000) at.setFullYear(at.getFullYear() + 1);
+  return at.getTime();
+}
+
+export function readQuota(text: string, now = Date.now()): QuotaReading {
+  if (readPane(text).state !== "quiet") return {};
+  const turn = lastTurn(text);
+  const agy = [...turn.matchAll(AGY_OUT)].pop();
+  if (agy) {
+    const [h, m, s] = agy.slice(1, 4).map((part) => Number(part ?? 0));
+    const wait = ((h * 60 + m) * 60 + s) * 1000;
+    return { notice: agy[0].slice(-200), ...(wait ? { until: now + wait } : {}) };
+  }
+  const clocked = [...turn.matchAll(CODEX_OUT)].pop() ?? [...turn.matchAll(CLAUDE_OUT)].pop();
+  if (clocked) return { notice: clocked[0].slice(0, 200), until: clockTime(clocked.slice(1), now) };
+  for (const [index, pattern] of LOW.entries()) {
+    const match = [...turn.matchAll(pattern)].pop();
+    if (match) return { left: index === 0 ? Number(match[1]) : 100 - Number(match[1]) };
+  }
+  return {};
+}
+
+/** agy keeps one quota for Gemini and another for the Claude and GPT models it can run. */
+const agyGroup = (text: string) => (/·\s*(Claude|GPT)[^·\n]*·?[^\n]*$/im.test(text.trimEnd().split("\n").slice(-2).join("\n")) ? "3p" : "gemini");
+
+/** Agents with the same plan run out together. Claude logins differ by folder, so each is on its own. */
+function planOf(harness: string, text: string): string | null {
+  if (harness === "codex") return "codex";
+  return harness === "agy" ? `agy:${agyGroup(text)}` : null;
+}
+
+export interface AgyBucket {
+  group: string;
+  left: number;
+  resetAt: number;
+}
+
+export const agyUsage = (): Promise<AgyBucket[]> =>
+  new Promise((resolve) => {
+    // Its installer puts it here, which a LaunchAgent's PATH leaves out.
+    const env = { ...process.env, PATH: [process.env.PATH, path.join(os.homedir(), ".local", "bin")].join(path.delimiter) };
+    execFile("agy", ["usage", "--json"], { timeout: 30_000, env }, (error, stdout) => {
+      try {
+        if (error) return resolve([]);
+        resolve(parseAgyUsage(stdout));
+      } catch {
+        resolve([]);
+      }
+    });
+  });
+
+export function parseAgyUsage(json: string): AgyBucket[] {
+  type Raw = { id: string; remaining_fraction?: number; reset_time?: string };
+  const groups = (JSON.parse(json).command?.data?.groups ?? []) as { buckets?: Raw[] }[];
+  return groups.flatMap((group) =>
+    (group.buckets ?? [])
+      .filter((bucket) => bucket.reset_time)
+      .map((bucket) => ({
+        group: bucket.id.split("-")[0],
+        left: (bucket.remaining_fraction ?? 0) * 100,
+        resetAt: Date.parse(bucket.reset_time!),
+      }))
+  );
+}
+
+export function whenBack(until: number, now = Date.now()): string {
+  const at = new Date(until);
+  const time = at.toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" });
+  if (at.toDateString() === new Date(now).toDateString()) return time;
+  return `${at.toLocaleDateString("en-GB", { weekday: "short", day: "numeric", month: "short" })} ${time}`;
+}
+
+interface Row {
+  room: string;
+  agent: string;
+  harness: string | null;
+  status: string;
+  detail: string | null;
+  lastSeen: number;
+  until: number;
+  notice: string | null;
+  low: number;
+}
+
+export interface QuotaMonitorOptions {
+  panes: () => Promise<AgentPane[]>;
+  onMessage: (room: string) => void;
+  agyUsage?: () => Promise<AgyBucket[]>;
+  contexts?: (since: number) => ContextSize[];
+  now?: () => number;
+}
+
+export class QuotaMonitor {
+  private agy: AgyBucket[] = [];
+  private agyReadAt = Number.NEGATIVE_INFINITY;
+  private contextsReadAt = Number.NEGATIVE_INFINITY;
+  private readonly now: () => number;
+
+  constructor(private readonly db: Database.Database, private readonly options: QuotaMonitorOptions) {
+    this.now = options.now ?? Date.now;
+  }
+
+  async check(): Promise<void> {
+    const panes = await this.options.panes();
+    const now = this.now();
+    this.release(now);
+
+    const rows = this.db
+      .prepare(
+        `SELECT room, agent, harness, status, status_detail as detail, last_seen_at as lastSeen,
+                quota_until as until, quota_notice as notice, quota_low as low
+         FROM participants WHERE active = 1`
+      )
+      .all() as Row[];
+    const byPane = new Map(panes.map((pane) => [`${pane.session} ${pane.agent}`, pane.text]));
+    const agents = rows
+      .filter((row) => !GITHUB_AND_SERVER.has(row.agent))
+      .flatMap((row) => {
+        const text = byPane.get(`${workspaceName(row.room)} ${row.agent}`);
+        if (text === undefined) return [];
+        const harness = row.harness ?? harnessFor(row.agent);
+        return [{ row, text, plan: planOf(harness, text), reading: readQuota(text, now) }];
+      });
+
+    const isNew = (agent: (typeof agents)[number]) => agent.reading.notice !== undefined && agent.reading.notice !== agent.row.notice;
+    const onAgy = agents.filter((agent) => agent.plan?.startsWith("agy:"));
+    if (onAgy.length && (onAgy.some(isNew) || now - this.agyReadAt >= AGY_USAGE_EVERY_MS)) {
+      this.agyReadAt = now;
+      this.agy = (await this.options.agyUsage?.()) ?? [];
+    }
+
+    // A turn that has been running for minutes proves the plan has quota, whatever older errors say.
+    const running = new Set(
+      agents.filter(({ text, plan }) => plan === "codex" && /[hm]/.test(readPane(text).elapsed ?? "")).map(({ plan }) => plan)
+    );
+    const planUntil = new Map<string, number>();
+    const own = new Set<Row>();
+    for (const agent of agents) {
+      const { row, plan, reading } = agent;
+      if (!reading.notice) {
+        if (row.notice) this.set(row, { quota_notice: null });
+        continue;
+      }
+      if (!isNew(agent)) {
+        if (plan && row.until > now) planUntil.set(plan, Math.max(planUntil.get(plan) ?? 0, row.until));
+        continue;
+      }
+      this.set(row, { quota_notice: reading.notice });
+      const until = this.resetOf(plan, reading, now);
+      if (until <= now) continue;
+      own.add(row);
+      if (plan) planUntil.set(plan, Math.max(planUntil.get(plan) ?? 0, until));
+      else this.runOut(row, until, true, now);
+    }
+
+    for (const { row, plan, reading } of agents) {
+      if (plan && running.has(plan)) {
+        if (row.until > now) this.restore(row);
+        continue;
+      }
+      const until = plan ? planUntil.get(plan) ?? 0 : 0;
+      if (until > now && (row.until <= now || own.has(row))) this.runOut(row, until, own.has(row), now);
+      else if (until <= now && row.until <= now && !own.has(row)) this.warnLow(row, plan, reading, now);
+    }
+
+    if (now - this.contextsReadAt >= CONTEXT_EVERY_MS) {
+      const since = Math.max(this.contextsReadAt, now - 2 * CONTEXT_EVERY_MS);
+      this.contextsReadAt = now;
+      this.warnContexts((this.options.contexts ?? recentContexts)(since));
+    }
+  }
+
+  /** 0 when the error on screen is an old one and the plan has quota again. */
+  private resetOf(plan: string | null, reading: QuotaReading, now: number): number {
+    const until = reading.until ?? now + UNKNOWN_RESET_MS;
+    const buckets = this.agy.filter((bucket) => plan === `agy:${bucket.group}`);
+    if (!buckets.length) return until;
+    // "Resets in 24h" counts from when it was printed, which may be long ago.
+    const spent = buckets.filter((bucket) => bucket.left < 5);
+    return spent.length ? Math.min(until, Math.max(...spent.map((bucket) => bucket.resetAt))) : 0;
+  }
+
+  private set(row: Row, values: Record<string, string | number | null>): void {
+    const columns = Object.keys(values);
+    this.db
+      .prepare(`UPDATE participants SET ${columns.map((column) => `${column} = ?`).join(", ")} WHERE room = ? AND agent = ?`)
+      .run(...columns.map((column) => values[column]), row.room, row.agent);
+  }
+
+  private runOut(row: Row, until: number, own: boolean, now: number): void {
+    const back = whenBack(until, now);
+    const midTask = own && row.status === "working";
+    this.db.transaction(() => {
+      this.set(row, { quota_until: until, wake_error: `out of quota until ${back}` });
+      if (own) this.sleep(row, midTask, now);
+    })();
+    if (row.until > now || now - row.lastSeen > ACTIVE_ROOM_MS) return;
+    const cover = midTask ? reachableAgent(this.db, row.room, row.agent) : null;
+    if (cover && cover !== row.agent) {
+      const doing = row.detail ? ` It was on: ${row.detail}` : "";
+      this.say(row.room, `${row.agent} ran out of quota mid-task and is back at ${back}. Take over what it had open, or say who does; check for commands it left running.${doing}`, [cover]);
+      return;
+    }
+    this.say(row.room, `${row.agent} is out of quota until ${back}. It sleeps until then, and its pull requests go to another agent.`, ["human"]);
+  }
+
+  /**
+   * The turn is over although the agent never said so. A wake that only met the
+   * error read nothing, so what it carried becomes unread again.
+   */
+  private sleep(row: Row, midTask: boolean, now: number): void {
+    if (midTask) {
+      const pane = paneWakeId(row.harness ?? harnessFor(row.agent), row.room);
+      this.db
+        .prepare(
+          `UPDATE participants SET status = 'idle', status_detail = 'out of quota', status_updated_at = ?,
+                  wake_kind = COALESCE(wake_kind, ?), wake_id = COALESCE(wake_id, ?),
+                  idle_mark = COALESCE((SELECT last_message_id FROM cursors c WHERE c.room = participants.room AND c.agent = participants.agent), 0)
+           WHERE room = ? AND agent = ? AND (wake_kind IS NOT NULL OR ? IS NOT NULL)`
+        )
+        .run(now, pane && "tmux-pane", pane, row.room, row.agent, pane);
+      return;
+    }
+    this.db
+      .prepare(
+        `UPDATE cursors SET last_message_id = MIN(last_message_id, p.wake_cursor)
+         FROM participants p
+         WHERE p.room = cursors.room AND p.agent = cursors.agent AND p.room = ? AND p.agent = ?
+           AND p.status = 'idle' AND p.wake_cursor >= 0 AND p.woken_at >= p.status_updated_at`
+      )
+      .run(row.room, row.agent);
+    this.set(row, { wake_attempts: 0, woken_at: 0 });
+  }
+
+  private restore(row: Pick<Row, "room" | "agent">): void {
+    this.db
+      .prepare(`UPDATE participants SET quota_until = 0, quota_low = 0, wake_error = NULL WHERE room = ? AND agent = ?`)
+      .run(row.room, row.agent);
+    this.options.onMessage(row.room);
+  }
+
+  private release(now: number): void {
+    const due = this.db.prepare(`SELECT room, agent FROM participants WHERE quota_until > 0 AND quota_until <= ?`).all(now) as Row[];
+    for (const row of due) this.restore(row);
+  }
+
+  private warnLow(row: Row, plan: string | null, reading: QuotaReading, now: number): void {
+    const agyLeft = this.agy.filter((bucket) => plan === `agy:${bucket.group}`).map((bucket) => bucket.left);
+    const left = agyLeft.length ? Math.min(...agyLeft) : reading.left;
+    if (left === undefined || left > LOW_PERCENT) {
+      // A warning that scrolled away says nothing; only a real reading clears it.
+      if (left !== undefined && row.low) this.set(row, { quota_low: 0 });
+      return;
+    }
+    if (row.low || now - row.lastSeen > ACTIVE_ROOM_MS) return;
+    this.set(row, { quota_low: 1 });
+    this.say(row.room, `${row.agent} has less than ${Math.max(1, Math.ceil(left))}% of its quota left. Give long work to another agent.`, ["human"]);
+  }
+
+  private warnContexts(sizes: ContextSize[]): void {
+    for (const { room, agent, tokens } of sizes) {
+      const row = this.db.prepare(`SELECT context_warned as warned FROM participants WHERE room = ? AND agent = ? AND active = 1`).get(room, agent) as
+        | { warned: number }
+        | undefined;
+      if (!row) continue;
+      const set = (warned: number) => this.db.prepare(`UPDATE participants SET context_warned = ? WHERE room = ? AND agent = ?`).run(warned, room, agent);
+      if (row.warned && tokens < CONTEXT_WARN_TOKENS * 0.6) set(0);
+      if (row.warned || tokens < CONTEXT_WARN_TOKENS) continue;
+      set(1);
+      this.say(room, `${agent} carries ${Math.round(tokens / 1000)}k tokens of context and reads all of it again on every step. Compact it or start a fresh session once this task is done.`, ["human"]);
+    }
+  }
+
+  private say(room: string, message: string, to: string[]): void {
+    try {
+      roomSend(this.db, { room, agent: "ai-room", message, to });
+      this.options.onMessage(room);
+    } catch {
+      /* the room may be gone by now */
+    }
+  }
+}
+
+/** Which of these are out of quota, and when each is back. */
+export function quotaNote(db: Database.Database, room: string, agents: string[] = [], now = Date.now()): Record<string, string> | undefined {
+  const out = agents.flatMap((agent) => {
+    const until = outOfQuota(db, room, agent, now);
+    return until ? [[agent, `out of quota until ${whenBack(until, now)}; give this to someone else if it cannot wait`]] : [];
+  });
+  return out.length ? Object.fromEntries(out) : undefined;
+}

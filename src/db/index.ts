@@ -206,6 +206,10 @@ function migrate(db: Database.Database): void {
   // The newest message it was already woken for: a newer one is a new reason to try.
   ensureColumn(db, "participants", "wake_message", "INTEGER NOT NULL DEFAULT 0");
   ensureColumn(db, "participants", "woken_at", "INTEGER NOT NULL DEFAULT 0");
+  ensureColumn(db, "participants", "quota_until", "INTEGER NOT NULL DEFAULT 0");
+  ensureColumn(db, "participants", "quota_notice", "TEXT");
+  ensureColumn(db, "participants", "quota_low", "INTEGER NOT NULL DEFAULT 0");
+  ensureColumn(db, "participants", "context_warned", "INTEGER NOT NULL DEFAULT 0");
 
   db.prepare(
     `UPDATE participants SET status_updated_at = last_seen_at WHERE status_updated_at = 0`

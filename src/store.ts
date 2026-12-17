@@ -769,10 +769,14 @@ export function participantHarness(db: Database.Database, room: string, agent: s
  * target there is nothing to wake and idle would be indistinguishable from gone.
  */
 /** Only for an agent that really has a pane: an agent outside the workspace would sleep behind a route to nowhere. */
+/** The workspace a pane-hosted harness is reached through, or null for the others. */
+export function paneWakeId(harness: string, room: string): string | null {
+  return PANE_WOKEN.has(harness) ? workspaceName(room) : null;
+}
+
 function paneWake(room: string, participant: ParticipantInfo): WakeSpec | null {
-  if (!PANE_WOKEN.has(participant.harness ?? harnessFor(participant.agent))) return null;
-  const session = workspaceName(room);
-  return paneForAgent(session, participant.agent) ? { kind: "tmux-pane", id: session } : null;
+  const session = paneWakeId(participant.harness ?? harnessFor(participant.agent), room);
+  return session && paneForAgent(session, participant.agent) ? { kind: "tmux-pane", id: session } : null;
 }
 
 export function roomIdle(
@@ -959,12 +963,31 @@ export function recordWakeAttempt(
   ).run(cursor, newest, cursor, newest, Date.now(), room, agent);
 }
 
-/** The wake reached a session that could not run: it read nothing and is still asleep. */
-export function undoWake(db: Database.Database, room: string, agent: string, cursor: number): void {
-  const undone = db
-    .prepare(`UPDATE participants SET wake_attempts = 0, woken_at = 0 WHERE room = ? AND agent = ? AND status = 'idle'`)
-    .run(room, agent);
-  if (undone.changes) db.prepare("UPDATE cursors SET last_message_id = ? WHERE room = ? AND agent = ?").run(cursor, room, agent);
+/** When an agent's plan is back, or 0 while it has quota. */
+export function outOfQuota(db: Database.Database, room: string, agent: string, now = Date.now()): number {
+  const row = db.prepare(`SELECT quota_until as until FROM participants WHERE room = ? AND agent = ?`).get(room, agent) as { until: number } | undefined;
+  return row && row.until > now ? row.until : 0;
+}
+
+/**
+ * Who answers for this agent's work. It may have left the room or run out of
+ * quota, and a message addressed to it then wakes nobody; someone who can still
+ * be woken takes over, the lead first.
+ */
+export function reachableAgent(db: Database.Database, room: string, agent: string, now = Date.now()): string | null {
+  const reachable = `(status != 'done' OR (wake_kind IS NOT NULL AND wake_id IS NOT NULL))`;
+  const present = Boolean(db.prepare(`SELECT 1 FROM participants WHERE room = ? AND agent = ? AND ${reachable}`).get(room, agent));
+  if (present && !outOfQuota(db, room, agent, now)) return agent;
+  const others = db
+    .prepare(
+      `SELECT agent FROM participants
+       WHERE room = ? AND agent NOT IN (?, 'github', 'human') AND wake_kind IS NOT NULL AND wake_id IS NOT NULL AND quota_until <= ?
+       ORDER BY last_seen_at DESC`
+    )
+    .all(room, agent, now) as { agent: string }[];
+  const leads = roomLeads(db, room);
+  const other = others.find((row) => leads.has(row.agent)) ?? others[0];
+  return other?.agent ?? (present ? agent : null);
 }
 
 /**

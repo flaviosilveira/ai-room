@@ -29,6 +29,7 @@ import { proposePlan } from "./cast.js";
 import { decideApproval } from "./approvals.js";
 import { proposeKnowledge, readKnowledge, writeRoomSummary } from "./knowledge.js";
 import { EFFORTS } from "./types.js";
+import { quotaNote } from "./quota.js";
 import { WAKE_KINDS, WakeService, parseWakeSpec } from "./wake.js";
 import { autoWatchPrs, listPrWatches, parsePr, unwatchPr, watchPr } from "./prwatch.js";
 import {
@@ -102,7 +103,8 @@ export function createAiRoomServer(
       // Anyone idle in this room is asleep by design; this is what brings them
       // back, and only when they actually have something unread.
       wakeService.wakeRoom(db, room);
-      return { content: [{ type: "text", text: JSON.stringify(result) }] };
+      const unavailable = quotaNote(db, room, to);
+      return { content: [{ type: "text", text: JSON.stringify(unavailable ? { ...result, unavailable } : result) }] };
     }
   );
 

@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import type Database from "better-sqlite3";
 import { openDb } from "../src/db/index.js";
-import { roomJoin, roomListen, roomWho } from "../src/store.js";
+import { roomIdle, roomJoin, roomListen, roomWho } from "../src/store.js";
 import { autoWatchPrs, listPrWatches, parsePr, pollPrWatches, snapshotFromGraphql, watchPr, type PrSnapshot } from "../src/prwatch.js";
 
 const base: PrSnapshot = { state: "OPEN", reviewDecision: "REVIEW_REQUIRED", mergeable: "MERGEABLE", reviews: 0, comments: 0, failing: [], pending: 1 };
@@ -99,6 +99,54 @@ describe("pull request watches", () => {
     await tick(1);
     await tick(50);
     expect(inbox("claude")[0]).toContain("on bbb");
+  });
+
+  it("announces a conflict once, though GitHub forgets it after every merge into the base", async () => {
+    watchPr(db, { room: "r", agent: "claude", repo: "o/r", number: 1 });
+    current = { ...base, head: "a" };
+    await poll();
+    for (const mergeable of ["CONFLICTING", "UNKNOWN", "CONFLICTING", "UNKNOWN", "CONFLICTING"]) {
+      current = { ...current, mergeable };
+      await poll();
+    }
+    expect(inbox("claude")).toHaveLength(1);
+    for (const mergeable of ["MERGEABLE", "CONFLICTING"]) {
+      current = { ...current, mergeable };
+      await poll();
+    }
+    expect(inbox("claude")).toHaveLength(1);
+  });
+
+  it("tells the human, not the agent, when only a review is missing", async () => {
+    let clock = 0;
+    const tick = (minutes: number) => {
+      clock += minutes * 60000;
+      return pollPrWatches(db, async () => current, () => {}, { now: () => clock });
+    };
+    watchPr(db, { room: "r", agent: "claude", repo: "o/r", number: 1 });
+    current = { ...base, head: "a", pending: 0 };
+    await tick(0);
+    for (let i = 0; i < 5; i += 1) await tick(50);
+    const sent = roomListen(db, { room: "r", agent: "claude" });
+    expect(sent.map((m) => m.to)).toEqual([["human"]]);
+    expect(sent[0].content).toContain("has waited 50 min for a human review");
+
+    current = { ...current, reviewDecision: "APPROVED", reviews: 1 };
+    await tick(3);
+    const [approved] = roomListen(db, { room: "r", agent: "claude" });
+    expect(approved.to).toEqual(["claude"]);
+    expect(approved.content).toContain("approved, green and mergeable");
+  });
+
+  it("hands a PR over when its agent is out of quota", async () => {
+    roomIdle(db, { room: "r", agent: "codex", wake: { kind: "codex-queue", id: "00000000-1111-2222-3333-444444444444" } });
+    watchPr(db, { room: "r", agent: "claude", repo: "o/r", number: 1 });
+    await poll();
+    db.prepare("UPDATE participants SET quota_until = ? WHERE agent = 'claude'").run(Date.now() + 3_600_000);
+    current = { ...base, reviewDecision: "APPROVED", pending: 0 };
+    await poll();
+    expect(roomListen(db, { room: "r", agent: "codex" })[0].to).toEqual(["codex"]);
+    expect(listPrWatches(db, "r")[0].agent).toBe("codex");
   });
 
   it("asks for the whole review backlog when a review bot opens a thread", async () => {

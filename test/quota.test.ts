@@ -1,0 +1,212 @@
+import { beforeEach, describe, expect, it } from "vitest";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import type Database from "better-sqlite3";
+import { openDb } from "../src/db/index.js";
+import { QuotaMonitor, parseAgyUsage, quotaNote, readQuota, type AgyBucket } from "../src/quota.js";
+import { workspaceName } from "../src/session.js";
+import { roomHistory, roomIdle, roomJoin, roomSend, roomSetStatus, roomWho } from "../src/store.js";
+import { recentContexts, type ContextSize } from "../src/usage.js";
+import { WakeService } from "../src/wake.js";
+
+const NOW = new Date(2026, 11, 17, 14, 30).getTime();
+const HOUR = 3_600_000;
+const RULE = "─".repeat(40);
+const agyPane = (body: string, model = "Gemini 4 Neon · medium") => `${body}\n${RULE}\n>\n${RULE}\n? for shortcuts      auto · ${model}`;
+const agyOut = (id = "x-1", wait = "24h19m41s") =>
+  agyPane(`> ai-room notification (automated): 1 unread\n⚠ Individual quota reached. Please upgrade your subscription to increase your\nlimits. Resets in ${wait}.\nError ID: ${id}`);
+const codexPane = (body: string) => `${body}\n› Ask Codex to do anything\n  GPT-6-Astra medium · ~/dev`;
+const CODEX_OUT = codexPane(
+  "› ai-room notification (automated): 6 unread\n■ You’ve hit your usage limit. Visit https://chatgpt.com/codex/settings/usage to\npurchase more credits or try again at Dec 21st, 2026 10:00 PM."
+);
+const CODEX_BACK = new Date(2026, 11, 21, 22, 0).getTime();
+const CODEX_WAKE = { kind: "codex-queue" as const, id: "00000000-1111-2222-3333-444444444444" };
+
+describe("reading a plan's limit from the pane", () => {
+  it("finds the reset in each harness's own words", () => {
+    expect(readQuota(agyOut(), NOW).until).toBe(NOW + (24 * 60 + 19) * 60_000 + 41_000);
+    expect(readQuota(CODEX_OUT, NOW).until).toBe(CODEX_BACK);
+    const claude = (reset: string) => `❯ go\n  ⎿  You've hit your weekly limit · resets ${reset} (America/Sao_Paulo)\n${RULE}\n❯ \n${RULE}`;
+    expect(readQuota(claude("Dec 20 at 11am"), NOW).until).toBe(new Date(2026, 11, 20, 11).getTime());
+    expect(readQuota(claude("11am"), NOW).until).toBe(new Date(2026, 11, 18, 11).getTime());
+    expect(readQuota(claude("3:30pm"), NOW).until).toBe(new Date(2026, 11, 17, 15, 30).getTime());
+    expect(readQuota(claude("Jan 2 at 9am"), NOW).until).toBe(new Date(2027, 0, 2, 9).getTime());
+  });
+
+  it("takes the latest error, past a prompt the human typed and a slash command", () => {
+    const pane = agyPane(
+      "> ai-room notification\n⚠ Individual quota reached. Resets in 2h4m5s.\nError ID: a\n> wakeup\n⚠ Individual quota reached. Resets in 24h0m0s.\nError ID: b\n> /model\n  ⎿  Exited /model command"
+    );
+    expect(readQuota(pane, NOW).until).toBe(NOW + 24 * HOUR);
+    expect(readQuota(pane, NOW).notice).toContain("Error ID: b");
+  });
+
+  it("ignores an error from before the last prompt, and one on a busy pane", () => {
+    expect(readQuota(agyPane("⚠ Individual quota reached. Resets in 2h.\nError ID: a\n> go on\n● Called 2 MCP tools"), NOW)).toEqual({});
+    expect(readQuota(CODEX_OUT.replace("› Ask", "• Working (12s • esc to interrupt)\n› Ask"), NOW)).toEqual({});
+  });
+
+  it("reads the warning before the end", () => {
+    expect(readQuota(codexPane("⚠ Heads up, you have less than 10% of your weekly limit left.\n⚠ Heads up, you have less than 5% of your weekly limit left."), NOW)).toEqual({ left: 5 });
+    expect(readQuota("You've used 92% of your weekly limit · resets Dec 20", NOW)).toEqual({ left: 8 });
+  });
+
+  it("reads agy's own usage report", () => {
+    const report = { command: { data: { groups: [{ buckets: [{ id: "gemini-weekly", remaining_fraction: 0.008, reset_time: "2026-12-17T21:37:07Z" }] }, { buckets: [{ id: "3p-weekly", remaining_fraction: 1 }] }] } } };
+    expect(parseAgyUsage(JSON.stringify(report))).toEqual([{ group: "gemini", left: 0.8, resetAt: Date.parse("2026-12-17T21:37:07Z") }]);
+  });
+});
+
+describe("the quota monitor", () => {
+  let db: Database.Database;
+  let now: number;
+  let screens: Record<string, string>;
+  let buckets: AgyBucket[];
+  let contexts: ContextSize[];
+  let touched: string[];
+  let monitor: QuotaMonitor;
+  const who = (agent: string, room = "r") => roomWho(db, { room }).find((p) => p.agent === agent)!;
+  const said = (room = "r") => roomHistory(db, { room }).filter((m) => m.agent === "ai-room");
+  const working = (agent: string, detail?: string) => roomSetStatus(db, { room: "r", agent, status: "working", detail });
+
+  beforeEach(() => {
+    db = openDb(":memory:");
+    now = Date.now();
+    screens = {};
+    buckets = [];
+    contexts = [];
+    touched = [];
+    roomJoin(db, { room: "r", agent: "human" });
+    roomJoin(db, { room: "r", agent: "claude", role: "lead" });
+    roomJoin(db, { room: "r", agent: "agy" });
+    roomIdle(db, { room: "r", agent: "claude", wake: { kind: "tmux-pane", id: workspaceName("r") } });
+    monitor = new QuotaMonitor(db, {
+      panes: async () =>
+        Object.entries(screens).map(([key, text]) => {
+          const [room, agent] = key.split("/");
+          return { session: workspaceName(room), agent, text };
+        }),
+      agyUsage: async () => buckets,
+      contexts: () => contexts,
+      onMessage: (room) => touched.push(room),
+      now: () => now,
+    });
+  });
+
+  it("hands unfinished work to the lead, once, and leaves the agent asleep", async () => {
+    working("agy", "pnpm test on #4623");
+    screens["r/agy"] = agyOut();
+    await monitor.check();
+    await monitor.check();
+    expect(said()).toHaveLength(1);
+    expect(said()[0].to).toEqual(["claude"]);
+    expect(said()[0].content).toContain("It was on: pnpm test on #4623");
+    expect(who("agy").status).toBe("idle");
+    expect(who("agy").wake).toEqual({ kind: "tmux-pane", id: workspaceName("r") });
+    expect(quotaNote(db, "r", ["agy", "claude"])).toHaveProperty("agy");
+    expect(quotaNote(db, "r", ["claude"])).toBeUndefined();
+  });
+
+  it("gives a wake that only met the error back, and wakes again at the reset", async () => {
+    roomIdle(db, { room: "r", agent: "agy", wake: { kind: "tmux-pane", id: workspaceName("r") } });
+    const delivered: string[] = [];
+    const wake = new WakeService({ now: () => now, schedule: () => {}, deliver: (_s, _a, message) => (delivered.push(message), { ok: true }) });
+    roomSend(db, { room: "r", agent: "human", origin: "human", message: "revisa isso", to: ["agy"] });
+    wake.wakeRoom(db, "r");
+    expect(who("agy").unread).toBe(0);
+
+    screens["r/agy"] = agyOut("x-1", "2h0m0s");
+    await monitor.check();
+    expect(who("agy").unread).toBeGreaterThan(0);
+    now += HOUR;
+    await monitor.check();
+    wake.wakeRoom(db, "r");
+    expect(delivered).toHaveLength(1);
+
+    now += HOUR + 60_000;
+    touched = [];
+    await monitor.check();
+    expect(touched).toEqual(["r"]);
+    wake.wakeRoom(db, "r");
+    expect(delivered).toHaveLength(2);
+    expect(who("agy").wakeError).toBeNull();
+  });
+
+  it("trusts agy's usage report over an old error's countdown", async () => {
+    buckets = [{ group: "gemini", left: 0.8, resetAt: now + 4 * HOUR }];
+    screens["r/agy"] = agyOut();
+    await monitor.check();
+    now += 4 * HOUR + 1;
+    await monitor.check();
+    expect(quotaNote(db, "r", ["agy"], now)).toBeUndefined();
+  });
+
+  it("ignores an old error once the report shows quota", async () => {
+    buckets = [{ group: "gemini", left: 90, resetAt: now + 4 * HOUR }];
+    screens["r/agy"] = agyOut();
+    await monitor.check();
+    expect(said()).toEqual([]);
+  });
+
+  it("puts every codex to sleep with the plan they share, but not agy on another model group", async () => {
+    for (const room of ["r", "s"]) roomJoin(db, { room, agent: "codex" });
+    roomIdle(db, { room: "s", agent: "codex", wake: CODEX_WAKE });
+    roomJoin(db, { room: "s", agent: "agy" });
+    screens = { "r/codex": CODEX_OUT, "s/codex": codexPane("• done"), "r/agy": agyOut(), "s/agy": agyPane("● ok", "Claude Sonnet 5.5 · medium") };
+    now = NOW;
+    await monitor.check();
+    expect(quotaNote(db, "s", ["codex"], now)).toHaveProperty("codex");
+    expect(quotaNote(db, "s", ["agy"], now)).toBeUndefined();
+    expect(quotaNote(db, "r", ["agy"], now)).toHaveProperty("agy");
+  });
+
+  it("wakes codex early when one of them is running again", async () => {
+    now = NOW;
+    for (const room of ["r", "s"]) roomJoin(db, { room, agent: "codex" });
+    screens = { "r/codex": CODEX_OUT, "s/codex": CODEX_OUT };
+    await monitor.check();
+    screens["s/codex"] = codexPane("› go\n• Working (2m 10s • esc to interrupt)");
+    await monitor.check();
+    expect(quotaNote(db, "r", ["codex"], now)).toBeUndefined();
+    screens["s/codex"] = codexPane("› go\n• done");
+    await monitor.check();
+    expect(quotaNote(db, "r", ["codex"], now)).toBeUndefined();
+  });
+
+  it("warns once when a plan is nearly spent", async () => {
+    buckets = [{ group: "gemini", left: 7.2, resetAt: now + HOUR }];
+    screens["r/agy"] = agyPane("● ok");
+    await monitor.check();
+    await monitor.check();
+    expect(said().map((m) => [m.to, m.content])).toEqual([[["human"], "agy has less than 8% of its quota left. Give long work to another agent."]]);
+  });
+
+  it("warns once about a context that keeps growing, and again after it was compacted", async () => {
+    const step = async (tokens: number) => {
+      contexts = [{ room: "r", agent: "agy", tokens }];
+      now += 5 * 60_000;
+      await monitor.check();
+    };
+    for (const tokens of [200_000, 260_000, 300_000]) await step(tokens);
+    expect(said()).toHaveLength(1);
+    expect(said()[0].to).toEqual(["human"]);
+    for (const tokens of [60_000, 280_000]) await step(tokens);
+    expect(said()).toHaveLength(2);
+  });
+});
+
+it("reads the latest context of each harness from its log", () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "airoom-ctx-"));
+  const write = (file: string, agent: string, ...lines: object[]) => {
+    fs.mkdirSync(path.dirname(path.join(root, file)), { recursive: true });
+    const launch = { content: `Join the ai-room "r" as agent "${agent}" by calling room_join` };
+    fs.writeFileSync(path.join(root, file), [launch, ...lines].map((line) => JSON.stringify(line)).join("\n"));
+  };
+  write("claude/p/s.jsonl", "claude", { message: { usage: { input_tokens: 1, cache_read_input_tokens: 90, cache_creation_input_tokens: 9 } } }, { isSidechain: true, message: { usage: { input_tokens: 5 } } });
+  write("codex/2026/12/17/s.jsonl", "codex", { payload: { info: { last_token_usage: { input_tokens: 70 } } } }, { payload: { info: null, note: "no _tokens here" } });
+  write("agy/id/.system_generated/logs/transcript.jsonl", "agy", { input_tokens: 10, cache_read_tokens: 40 }, { input_tokens: 5, cache_read_tokens: 60 });
+  const sizes = recentContexts(0, { claudeDir: path.join(root, "claude"), codexDir: path.join(root, "codex"), agyDir: path.join(root, "agy") });
+  expect(Object.fromEntries(sizes.map((size) => [size.agent, size.tokens]))).toEqual({ claude: 100, codex: 70, agy: 65 });
+  fs.rmSync(root, { recursive: true });
+});

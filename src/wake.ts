@@ -1,10 +1,8 @@
 import { spawn } from "node:child_process";
 import type Database from "better-sqlite3";
 import type { WakeSpec, WakeKind } from "./types.js";
-import { harnessFor } from "./invite.js";
-import { quotaResetMs } from "./live.js";
-import { advanceCursor, humanOnlyUnread, idleParticipantsWithUnread, recordWakeAttempt, touchWake, undoWake } from "./store.js";
-import type { WakeTarget } from "./store.js";
+import { readPane } from "./live.js";
+import { advanceCursor, humanOnlyUnread, idleParticipantsWithUnread, outOfQuota, recordWakeAttempt, touchWake } from "./store.js";
 import { paneBusy, paneForAgent, paneText, pasteIntoPane, tmuxBin } from "./session.js";
 
 /**
@@ -137,13 +135,12 @@ export interface WakeServiceOptions {
   now?: () => number;
   /** How a deferred retry is scheduled; injected so tests can drive time. */
   schedule?: (run: () => void, delayMs: number) => void;
-  /** Delivery into a pane and reading it back; injected in tests. */
+  /** Delivery into a pane; injected in tests. */
   deliver?: (session: string, agent: string, message: string) => { ok: boolean; error?: string };
   paneText?: (session: string, agent: string) => string | null;
 }
 
-/** Long enough for a harness without quota to have answered with the error. */
-const QUOTA_CHECK_MS = 20_000;
+const PROMPT_RETRY_MS = 60_000;
 
 /**
  * Dispatches the wake without blocking. This runs inside the request that
@@ -193,16 +190,15 @@ export class WakeService {
   private readonly lastWake = new Map<string, number>();
   private readonly deferred = new Set<string>();
   private readonly deliver: WakeServiceOptions["deliver"];
+
   private readonly paneText: (session: string, agent: string) => string | null;
-  /** When each harness's plan has quota again. The plan is shared by all its rooms. */
-  private readonly quotaUntil = new Map<string, number>();
 
   constructor(options: WakeServiceOptions = {}) {
+    this.paneText = options.paneText ?? paneText;
     this.run = options.run ?? spawnWake;
     this.minIntervalMs = options.minIntervalMs ?? 10_000;
     this.now = options.now ?? (() => Date.now());
     this.deliver = options.deliver;
-    this.paneText = options.paneText ?? paneText;
     this.schedule =
       options.schedule ??
       ((run, delayMs) => {
@@ -214,11 +210,8 @@ export class WakeService {
   wakeRoom(db: Database.Database, room: string): WakeAttempt[] {
     const attempts: WakeAttempt[] = [];
     for (const target of idleParticipantsWithUnread(db, room)) {
-      const until = this.quotaUntil.get(harnessFor(target.agent)) ?? 0;
-      if (until > this.now()) {
-        this.waitForQuota(db, room, target.agent, until);
-        continue;
-      }
+      // The quota monitor comes back for it when the plan does.
+      if (outOfQuota(db, room, target.agent, this.now())) continue;
       const key = JSON.stringify([room, target.agent]);
       // Absent means never woken, which is not the same as woken at time zero.
       const last = this.lastWake.get(key);
@@ -250,6 +243,12 @@ export class WakeService {
         continue;
       }
       const deliver = adapter.deliver && (this.deliver ?? adapter.deliver);
+      // The Enter that sends a notice would answer an open permission prompt.
+      if (deliver && readPane(this.paneText(spec.id, target.agent) ?? "").state === "asking") {
+        touchWake(db, room, target.agent, false, "waiting on a permission prompt in its pane");
+        this.deferWake(db, room, target.agent, PROMPT_RETRY_MS);
+        continue;
+      }
       const result = deliver
         ? deliver(spec.id, target.agent, notice)
         : this.run(
@@ -267,7 +266,6 @@ export class WakeService {
       if (fromHuman && result.ok) advanceCursor(db, room, target.agent, fromHuman.upToId);
       recordWakeAttempt(db, room, target.agent, target.cursor, target.newest);
       touchWake(db, room, target.agent, result.ok, result.error);
-      if (deliver && result.ok && harnessFor(target.agent) === "agy") this.schedule(() => this.checkQuota(db, room, target), QUOTA_CHECK_MS);
       attempts.push({
         room,
         agent: target.agent,
@@ -277,29 +275,6 @@ export class WakeService {
       });
     }
     return attempts;
-  }
-
-  /**
-   * A plan out of quota answers every wake with an error, and the agent stays
-   * asleep having read nothing. Waking waits for the reset instead.
-   */
-  private checkQuota(db: Database.Database, room: string, target: WakeTarget): void {
-    try {
-      const resetMs = quotaResetMs(this.paneText(target.wakeId, target.agent) ?? "");
-      if (!resetMs) return;
-      const until = this.now() + resetMs + 60_000;
-      this.quotaUntil.set(harnessFor(target.agent), until);
-      undoWake(db, room, target.agent, target.cursor);
-      this.waitForQuota(db, room, target.agent, until);
-    } catch {
-      /* the room may be gone by now */
-    }
-  }
-
-  private waitForQuota(db: Database.Database, room: string, agent: string, until: number): void {
-    const at = new Date(until).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" });
-    touchWake(db, room, agent, false, `out of quota; waking it at ${at}`);
-    this.deferWake(db, room, agent, until - this.now());
   }
 
   /**

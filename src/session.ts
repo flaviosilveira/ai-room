@@ -1,4 +1,4 @@
-import { spawn, spawnSync } from "node:child_process";
+import { execFile, spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
@@ -527,12 +527,31 @@ export function paneBusy(paneId: string): boolean {
   return result.ok && result.out === "1";
 }
 
-/** What an agent's pane shows right now, or null when it has none. */
 export function paneText(session: string, agent: string): string | null {
   const paneId = tmuxBin() ? paneForAgent(session, agent) : null;
   if (!paneId) return null;
   const result = run(...tmuxArgv(["capture-pane", "-p", "-J", "-t", paneId]));
   return result.ok ? result.out : null;
+}
+
+export interface AgentPane {
+  session: string;
+  agent: string;
+  text: string;
+}
+
+/** What every agent's pane shows right now, read without holding the server. */
+export async function agentPanes(): Promise<AgentPane[]> {
+  if (!tmuxBin()) return [];
+  const tmux = (args: string[]) =>
+    new Promise<string>((resolve) => execFile(...tmuxArgv(args), { timeout: 5_000 }, (error, stdout) => resolve(error ? "" : stdout)));
+  const listed = await tmux(["list-panes", "-a", "-F", `#{session_name} #{pane_id} #{${PANE_TAG}}`]);
+  const panes: AgentPane[] = [];
+  for (const line of listed.split("\n")) {
+    const [, session, paneId, agent] = /^(airoom-\S+) (%\d+) (\S+)$/.exec(line.trim()) ?? [];
+    if (session) panes.push({ session, agent, text: await tmux(["capture-pane", "-p", "-J", "-t", paneId]) });
+  }
+  return panes;
 }
 
 /** Detaches every client of one workspace. Panes, agents and room keep running. */

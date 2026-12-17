@@ -200,11 +200,17 @@ function agySessions(dir: string, since: number): AgentUsage[] {
   return found;
 }
 
+function logDirs(options: { claudeDir?: string; codexDir?: string; agyDir?: string }) {
+  return {
+    claudeDir: options.claudeDir ?? process.env.AI_ROOM_CLAUDE_PROJECTS ?? path.join(claudeHome(), "projects"),
+    codexDir: options.codexDir ?? process.env.AI_ROOM_CODEX_SESSIONS ?? path.join(codexHome(), "sessions"),
+    agyDir: options.agyDir ?? process.env.AI_ROOM_AGY_BRAIN ?? path.join(os.homedir(), ".gemini", "antigravity-cli", "brain"),
+  };
+}
+
 export function roomUsage(options: { room?: string; days?: number; claudeDir?: string; codexDir?: string; agyDir?: string } = {}): AgentUsage[] {
   const since = Date.now() - (options.days ?? 7) * 86_400_000;
-  const claudeDir = options.claudeDir ?? process.env.AI_ROOM_CLAUDE_PROJECTS ?? path.join(claudeHome(), "projects");
-  const codexDir = options.codexDir ?? process.env.AI_ROOM_CODEX_SESSIONS ?? path.join(codexHome(), "sessions");
-  const agyDir = options.agyDir ?? process.env.AI_ROOM_AGY_BRAIN ?? path.join(os.homedir(), ".gemini", "antigravity-cli", "brain");
+  const { claudeDir, codexDir, agyDir } = logDirs(options);
   const totals = new Map<string, AgentUsage>();
   for (const usage of agySessions(agyDir, since)) {
     if (!options.room || usage.room === options.room) add(totals, usage);
@@ -218,6 +224,63 @@ export function roomUsage(options: { room?: string; days?: number; claudeDir?: s
     if (usage && (!options.room || usage.room === options.room)) add(totals, usage);
   }
   return [...totals.values()].sort((a, b) => a.room.localeCompare(b.room) || b.input + b.output - (a.input + a.output));
+}
+
+export interface ContextSize {
+  room: string;
+  agent: string;
+  tokens: number;
+}
+
+const HEAD_BYTES = 256 * 1024;
+const TAIL_BYTES = 512 * 1024;
+
+/** Both ends of a log; the launch prompt is in the first, the latest step in the second. */
+function ends(file: string): { head: string[]; tail: string[] } {
+  const fd = fs.openSync(file, "r");
+  try {
+    const size = fs.fstatSync(fd).size;
+    const read = (bytes: number, from: number) => {
+      const buffer = Buffer.alloc(Math.min(bytes, size));
+      return buffer.toString("utf8", 0, fs.readSync(fd, buffer, 0, buffer.length, Math.max(0, from))).split("\n");
+    };
+    return { head: read(HEAD_BYTES, 0), tail: read(TAIL_BYTES, size - TAIL_BYTES) };
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
+function contextOf(line: string): number {
+  if (!line.includes("_tokens")) return 0;
+  try {
+    const entry = JSON.parse(line);
+    if (entry.isSidechain) return 0;
+    const claude = entry.message?.usage;
+    if (claude) return (claude.input_tokens ?? 0) + (claude.cache_read_input_tokens ?? 0) + (claude.cache_creation_input_tokens ?? 0);
+    return entry.payload?.info?.last_token_usage?.input_tokens ?? (entry.input_tokens ?? 0) + (entry.cache_read_tokens ?? 0);
+  } catch {
+    return 0;
+  }
+}
+
+/** How much context each agent carried on its latest step, for sessions that moved since then. */
+export function recentContexts(since: number, dirs: { claudeDir?: string; codexDir?: string; agyDir?: string } = {}): ContextSize[] {
+  const { claudeDir, codexDir, agyDir } = logDirs(dirs);
+  const latest = new Map<string, ContextSize & { at: number }>();
+  for (const file of [...recentFiles(claudeDir, since, 2), ...recentFiles(codexDir, since, 4), ...recentFiles(agyDir, since, 4)]) {
+    try {
+      const { head, tail } = ends(file);
+      const owner = roomOf(head);
+      const tokens = owner && tail.reverse().map(contextOf).find(Boolean);
+      if (!owner || !tokens) continue;
+      const key = JSON.stringify([owner.room, owner.agent]);
+      const at = fs.statSync(file).mtimeMs;
+      if (at > (latest.get(key)?.at ?? 0)) latest.set(key, { ...owner, tokens, at });
+    } catch {
+      /* gone meanwhile */
+    }
+  }
+  return [...latest.values()].map(({ at: _, ...size }) => size);
 }
 
 const compact = (n: number) =>
