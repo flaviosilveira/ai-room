@@ -1,4 +1,7 @@
 import { beforeEach, describe, expect, it } from "vitest";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import type Database from "better-sqlite3";
 import { openDb } from "../src/db/index.js";
 import { roomIdle, roomJoin, roomListen, roomWho } from "../src/store.js";
@@ -22,7 +25,7 @@ describe("pull request watches", () => {
   });
 
   it("reads a PR from its URL or from a number and repo", () => {
-    expect(parsePr("https://github.com/ePrep/backend/pull/2162")).toEqual({ repo: "ePrep/backend", number: 2162 });
+    expect(parsePr("https://github.com/acme/backend/pull/2162")).toEqual({ repo: "acme/backend", number: 2162 });
     expect(parsePr("#12", "o/r")).toEqual({ repo: "o/r", number: 12 });
     expect(() => parsePr(12)).toThrow();
   });
@@ -154,7 +157,7 @@ describe("pull request watches", () => {
     await poll();
     current = { ...base, openThreads: ["a.ts [github-actions]: Bloqueante deadlock"] };
     await poll();
-    expect(inbox("claude")[0]).toContain("pnpm review:lanes");
+    expect(inbox("claude")[0]).toContain("run the same review locally over the whole branch");
   });
 
   it("warns when a ready PR gets pushes closer than a CI run, not a draft", async () => {
@@ -209,17 +212,24 @@ describe("pull request watches", () => {
     expect(inbox("claude")).toEqual([]);
   });
 
-  it("keeps an ePrep PR to one push per review and leaves its merge to a person", async () => {
-    watchPr(db, { room: "r", agent: "claude", repo: "ePrep/backend", number: 7 });
-    await poll();
-    current = { ...base, pending: 0, mergeable: "CONFLICTING" };
-    await poll();
-    expect(inbox("claude")[0]).toContain("add review:hold");
-    current = { ...base, pending: 0, reviewDecision: "APPROVED" };
-    await poll();
-    const [readyMessage] = inbox("claude");
-    expect(readyMessage).toContain("/aspen:review");
-    expect(readyMessage).not.toContain("gh pr merge");
+  it("follows a repository's own steps from config.json", async () => {
+    const config = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "prsteps-")), "config.json");
+    fs.writeFileSync(config, JSON.stringify({ prSteps: { "acme/": { conflict: "hold reviews, rebase and push once", ready: "hand the merge to a person" } } }));
+    process.env.AI_ROOM_CONFIG = config;
+    try {
+      watchPr(db, { room: "r", agent: "claude", repo: "acme/api", number: 7 });
+      await poll();
+      current = { ...base, pending: 0, mergeable: "CONFLICTING" };
+      await poll();
+      expect(inbox("claude")[0]).toContain("hold reviews, rebase and push once");
+      current = { ...base, pending: 0, reviewDecision: "APPROVED" };
+      await poll();
+      const [readyMessage] = inbox("claude");
+      expect(readyMessage).toContain("hand the merge to a person");
+      expect(readyMessage).not.toContain("gh pr merge");
+    } finally {
+      delete process.env.AI_ROOM_CONFIG;
+    }
   });
 
   it("follows a PR link an agent posts, unless it is closed or someone else's", async () => {

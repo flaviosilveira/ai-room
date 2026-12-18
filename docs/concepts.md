@@ -827,3 +827,9 @@ Words of your own for every mandate of rooms under a folder, such as when to dep
 ```json
 { "mandate": { "~/dev/acme": "Deploy to production once everything is merged, then post the release message." } }
 ```
+
+A repository with its own way of handling pull requests tells the agents in `prSteps`, by `owner/name` or `owner/`; each step given (`conflict`, `threads`, `reviewBot`, `ready`) replaces the default move in ai-room's messages about that PR:
+
+```json
+{ "prSteps": { "acme/": { "ready": "hand the merge call to a person; never merge it yourself" } } }
+```

@@ -140,7 +140,7 @@ Out of a room the gate does nothing. Log: `~/.ai-room/logs/gate.log`.
 
 `allowIn` maps a folder to the prefixes that are that repository's own
 workflow, and lets them through there without asking, Claude's own prompt
-included: `{"~/dev/alchemy": ["git push --force-with-lease*", "git push * --force-with-lease*"], "~/dev/bd": ["git push"]}`.
+included: `{"~/dev/project": ["git push --force-with-lease*", "git push * --force-with-lease*"], "~/dev/other": ["git push"]}`.
 A plain `--force`, a lease push to `main`/`master`, or a lease push where the
 rule does not name `--force-with-lease` still waits for you.
 

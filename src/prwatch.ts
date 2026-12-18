@@ -1,5 +1,6 @@
 import { execFile } from "node:child_process";
 import type Database from "better-sqlite3";
+import { repoSetting } from "./folders.js";
 import { reachableAgent, roomSend } from "./store.js";
 
 /**
@@ -137,21 +138,20 @@ export function describeChange(before: PrSnapshot, after: PrSnapshot): string[] 
   return changes;
 }
 
-/** Repositories where every push starts a Preppie review and only a person merges. */
-const PREPPIE_REVIEWED = /^ePrep\//i;
+/** A repository's own way with its PRs, from the `prSteps` section of config.json; each replaces the default step. */
+interface RepoSteps {
+  conflict?: string;
+  threads?: string;
+  reviewBot?: string;
+  ready?: string;
+}
 
 /** What still keeps the PR from merging, each with the move that clears it. */
 export function nextSteps(pr: PrSnapshot, number: number, repo: string): string[] {
   const steps: string[] = [];
   if (pr.queued) return steps;
-  const preppie = PREPPIE_REVIEWED.test(repo);
-  if (conflicting(pr)) {
-    steps.push(
-      preppie
-        ? "conflicts with its base: add review:hold, answer the open findings, rebase and push once with --force-with-lease (every push starts a Preppie review)"
-        : "conflicts with its base: rebase onto it and push with --force-with-lease"
-    );
-  }
+  const own = repoSetting<RepoSteps>("prSteps", repo) ?? {};
+  if (conflicting(pr)) steps.push(`conflicts with its base: ${own.conflict ?? "rebase onto it and push with --force-with-lease"}`);
   if (pr.failing.length) {
     const checks = pr.failingChecks?.length
       ? pr.failingChecks.map((c) => (c.url ? `${c.name} (${c.url})` : c.name)).join(", ")
@@ -166,12 +166,12 @@ export function nextSteps(pr: PrSnapshot, number: number, repo: string): string[
   }
   if (pr.openThreads?.length) {
     steps.push(
-      `${pr.openThreads.length} unresolved review thread(s): ${preppie ? "answer them with /aspen:address-findings before pushing" : "fix or rebut each with evidence, reply, resolve it"}:\n` +
+      `${pr.openThreads.length} unresolved review thread(s): ${own.threads ?? "fix or rebut each with evidence, reply, resolve it"}:\n` +
         pr.openThreads.map((t) => `  - ${t}`).join("\n")
     );
     if (pr.openThreads.some((t) => t.includes("[github-actions]"))) {
       steps.push(
-        "a review bot shows only a slice of its findings per run: run the review lanes locally over the whole branch (Alchemy: pnpm review:lanes) and fix every blocker in one push"
+        `a review bot shows only a slice of its findings per run: ${own.reviewBot ?? "run the same review locally over the whole branch and fix every blocker in one push"}`
       );
     }
   }
@@ -179,7 +179,7 @@ export function nextSteps(pr: PrSnapshot, number: number, repo: string): string[
   else if (pr.reviewDecision === "REVIEW_REQUIRED" && ciGreen(pr) && !pr.openThreads?.length) {
     steps.push(WAITING_ON_REVIEW);
   }
-  if (ready(pr) && preppie) steps.push("ready: run /aspen:review and hand the merge call to the human; never merge it yourself");
+  if (ready(pr) && own.ready) steps.push(`ready: ${own.ready}`);
   else if (ready(pr)) steps.push(`ready: add it to the merge queue (gh pr merge ${number} --repo ${repo}) and follow it until MERGED`);
   return steps;
 }

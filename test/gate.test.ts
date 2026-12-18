@@ -161,12 +161,12 @@ describe.skipIf(!hasPython)("ai-room gate", { timeout: 30_000 }, () => {
   });
 
   it("lets a repository's own push workflow through where allowIn names its folder", () => {
-    const alchemy = path.join(dir, "alchemy");
-    const bd = path.join(dir, "bd");
-    const elsewhere = path.join(dir, "eprep");
-    const onMain = path.join(dir, "alchemy-main");
-    for (const folder of [alchemy, bd, elsewhere, onMain]) fs.mkdirSync(folder, { recursive: true });
-    spawnSync("git", ["init", "-q", "-b", "feat/x", alchemy]);
+    const project = path.join(dir, "project");
+    const trunk = path.join(dir, "trunk");
+    const elsewhere = path.join(dir, "other");
+    const onMain = path.join(dir, "project-main");
+    for (const folder of [project, trunk, elsewhere, onMain]) fs.mkdirSync(folder, { recursive: true });
+    spawnSync("git", ["init", "-q", "-b", "feat/x", project]);
     spawnSync("git", ["init", "-q", "-b", "main", onMain]);
     const policy = path.join(dir, "policy-allow-in.json");
     fs.writeFileSync(policy, JSON.stringify({
@@ -174,9 +174,9 @@ describe.skipIf(!hasPython)("ai-room gate", { timeout: 30_000 }, () => {
       ask: ["git push --force-with-lease*", "git push * --force-with-lease*", "psql", "gh pr merge"],
       deny: [],
       allowIn: {
-        [alchemy]: ["git push --force-with-lease*", "git push * --force-with-lease*", "gh pr merge"],
+        [project]: ["git push --force-with-lease*", "git push * --force-with-lease*", "gh pr merge"],
         [onMain]: ["git push --force-with-lease*", "git push * --force-with-lease*"],
-        [bd]: ["git push"],
+        [trunk]: ["git push"],
       },
     }));
     const push = (cwd: string, command: string) =>
@@ -184,38 +184,38 @@ describe.skipIf(!hasPython)("ai-room gate", { timeout: 30_000 }, () => {
     const prompt = (command: string) =>
       run("claude", "claude", { hook_event_name: "PermissionRequest", tool_name: "Bash", tool_input: { command } }, { AI_ROOM_POLICY: policy })?.hookSpecificOutput?.decision?.behavior ?? "none";
 
-    expect(push(alchemy, "git push --force-with-lease")).toBe("allow");
+    expect(push(project, "git push --force-with-lease")).toBe("allow");
     expect(prompt("rtk git push --force-with-lease")).toBe("allow");
     expect(prompt("rtk git push --force-with-lease")).toBe("deny");
-    expect(push(path.join(alchemy, "wt"), "git push --force-with-lease=refs/heads/feat/x:abc origin feat/x")).toBe("allow");
-    expect(push(alchemy, "git status && git push origin feat/x --force-with-lease")).toBe("allow");
-    expect(push(alchemy, "git push --force-with-lease origin main")).toBe("deny");
-    expect(push(alchemy, "git push -f")).toBe("deny");
-    expect(push(alchemy, "git push --force-with-lease && psql")).toBe("deny");
-    expect(push(alchemy, "git push --force-with-lease $(echo x)")).toBe("deny");
-    expect(push(alchemy, "git push --force-with-lease=refs/heads/feat/x:abc origin wip/x:refs/heads/feat/x 2>&1 | grep -v token | tail -15")).toBe("allow");
-    expect(push(alchemy, "git push --force-with-lease origin feat/x > out.txt")).toBe("allow");
-    expect(push(alchemy, "git push --force-with-lease origin feat/x > /tmp/push.log 2>&1")).toBe("allow");
-    expect(push(alchemy, "git push --force-with-lease origin feat/x > /etc/push.log")).toBe("deny");
-    expect(push(elsewhere, `cd ${alchemy} && git push --force-with-lease origin feat/x`)).toBe("allow");
-    expect(push(alchemy, `cd ${alchemy} && cd ${elsewhere} && git push --force-with-lease origin feat/x`)).toBe("deny");
-    expect(push(alchemy, `cd ${elsewhere} && git push --force-with-lease origin feat/x`)).toBe("deny");
-    expect(push(alchemy, "git push --force-with-lease origin +feat/x")).toBe("deny");
-    expect(push(alchemy, "git push --force-with-lease origin --delete feat/x")).toBe("deny");
+    expect(push(path.join(project, "wt"), "git push --force-with-lease=refs/heads/feat/x:abc origin feat/x")).toBe("allow");
+    expect(push(project, "git status && git push origin feat/x --force-with-lease")).toBe("allow");
+    expect(push(project, "git push --force-with-lease origin main")).toBe("deny");
+    expect(push(project, "git push -f")).toBe("deny");
+    expect(push(project, "git push --force-with-lease && psql")).toBe("deny");
+    expect(push(project, "git push --force-with-lease $(echo x)")).toBe("deny");
+    expect(push(project, "git push --force-with-lease=refs/heads/feat/x:abc origin wip/x:refs/heads/feat/x 2>&1 | grep -v token | tail -15")).toBe("allow");
+    expect(push(project, "git push --force-with-lease origin feat/x > out.txt")).toBe("allow");
+    expect(push(project, "git push --force-with-lease origin feat/x > /tmp/push.log 2>&1")).toBe("allow");
+    expect(push(project, "git push --force-with-lease origin feat/x > /etc/push.log")).toBe("deny");
+    expect(push(elsewhere, `cd ${project} && git push --force-with-lease origin feat/x`)).toBe("allow");
+    expect(push(project, `cd ${project} && cd ${elsewhere} && git push --force-with-lease origin feat/x`)).toBe("deny");
+    expect(push(project, `cd ${elsewhere} && git push --force-with-lease origin feat/x`)).toBe("deny");
+    expect(push(project, "git push --force-with-lease origin +feat/x")).toBe("deny");
+    expect(push(project, "git push --force-with-lease origin --delete feat/x")).toBe("deny");
 
     expect(push(onMain, "git push --force-with-lease")).toBe("deny");
     expect(push(onMain, "git push --force-with-lease origin HEAD")).toBe("deny");
     expect(push(onMain, "git push --force-with-lease origin feat/x")).toBe("allow");
 
-    expect(push(alchemy, "gh pr merge 3492")).toBe("allow");
-    expect(push(alchemy, "gh pr merge 3492 --squash --admin")).toBe("deny");
+    expect(push(project, "gh pr merge 3492")).toBe("allow");
+    expect(push(project, "gh pr merge 3492 --squash --admin")).toBe("deny");
     expect(push(elsewhere, "gh pr merge 3492")).toBe("deny");
 
-    expect(push(bd, "git push origin main")).toBe("allow");
-    expect(push(bd, "git push --force origin main")).toBe("deny");
-    expect(push(bd, "git push --force-with-lease origin feat/x")).toBe("deny");
-    expect(push(bd, "git push origin --delete feat/x")).toBe("deny");
-    expect(push(bd, "git push origin :feat/x")).toBe("deny");
+    expect(push(trunk, "git push origin main")).toBe("allow");
+    expect(push(trunk, "git push --force origin main")).toBe("deny");
+    expect(push(trunk, "git push --force-with-lease origin feat/x")).toBe("deny");
+    expect(push(trunk, "git push origin --delete feat/x")).toBe("deny");
+    expect(push(trunk, "git push origin :feat/x")).toBe("deny");
 
     expect(push(elsewhere, "git push --force-with-lease")).toBe("deny");
     expect(push(elsewhere, "git push origin main")).toBe("deny");

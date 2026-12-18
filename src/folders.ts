@@ -20,3 +20,17 @@ export function folderSetting<T>(section: string, cwd: string, file = configPath
     return undefined;
   }
 }
+
+/** What a section of config.json says for a GitHub repository: "owner/name" or "owner/", the longest match wins. */
+export function repoSetting<T>(section: string, repo: string, file = configPath()): T | undefined {
+  try {
+    const byRepo = (JSON.parse(fs.readFileSync(file, "utf8")) as Record<string, Record<string, T>>)[section] ?? {};
+    const name = repo.toLowerCase();
+    const match = Object.keys(byRepo)
+      .filter((key) => (key.endsWith("/") ? name.startsWith(key.toLowerCase()) : name === key.toLowerCase()))
+      .sort((a, b) => b.length - a.length)[0];
+    return match === undefined ? undefined : byRepo[match];
+  } catch {
+    return undefined;
+  }
+}

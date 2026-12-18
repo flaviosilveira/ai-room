@@ -134,8 +134,8 @@ def load_policy():
 
 def allowed_here(command, cwd, policy):
     """
-    The repository's own workflow, named in allowIn by folder: Alchemy catches
-    up by rebase and --force-with-lease, BD commits straight to main. A plain
+    The repository's own workflow, named in allowIn by folder: one repository
+    catches up by rebase and --force-with-lease, another commits straight to main. A plain
     --force, or a lease push to main, is never covered.
     """
     if not cwd:
