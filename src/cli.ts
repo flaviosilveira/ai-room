@@ -818,7 +818,7 @@ async function askQuestions(session: string): Promise<void> {
   if (!room) return;
   const base = `http://127.0.0.1:${port()}`;
   const later = new Set<number>();
-  const { Composer, draftAttachments, mentionedFiles, copyables, answerApprovals } = await import("./console.js");
+  const { Composer, draftAttachments, mentionedFiles, copyables, copyLabel, answerApprovals } = await import("./console.js");
   const { createPasteStream, DISABLE_BRACKETED_PASTE } = await import("./paste.js");
   const composer = new Composer();
   const pasteStream = process.stdin.isTTY ? createPasteStream({ backspaceWidth: (): number => composer.backspaceWidth(rl.line.slice(0, rl.cursor)) }) : null;
@@ -849,11 +849,11 @@ async function askQuestions(session: string): Promise<void> {
       const all = [...(next.context ?? []), next.text].join("\n");
       const files = mentionedFiles(all, process.cwd());
       const pieces = copyables(all);
+      const listed = (items: string[]) => items.map((item, i) => `[${i + 1}] ${copyLabel(item)}`).join("  ");
       const actions = [
-        ...pieces.map((piece, i) => `${`/copy ${i + 1}`.padEnd(10)} ${piece.includes("\n") ? `${piece.split("\n")[0]} …(${piece.split("\n").length} lines)` : piece}`),
-        "/copy      the whole message",
-        ...files.map((file, i) => `/open ${i + 1}    ${path.relative(process.cwd(), file) || file}`),
-        "Enter      later",
+        `COPY  ${pieces.length ? `${listed(pieces)}  ` : ""}· /copy N, /copy alone = whole message`,
+        ...(files.length ? [`OPEN  ${listed(files.map((file) => path.relative(process.cwd(), file) || file))}  · /open N`] : []),
+        "Enter = later",
       ].join("\n");
       showQuestion(`${shown}\n${actions}\n`);
       const prompt = `#${next.n} > `;

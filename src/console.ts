@@ -420,6 +420,20 @@ export function copyables(text: string): string[] {
   return [...new Set(found)];
 }
 
+/** A short name for a piece offered to copy, so the whole list fits on one line. */
+export function copyLabel(piece: string): string {
+  const github = piece.match(/^https:\/\/github\.com\/[^/]+\/([^/]+)\/(?:pull|issues)\/(\d+)/);
+  if (github) return `${github[1]}#${github[2]}`;
+  const lines = piece.split("\n");
+  if (lines.length > 1) return `${clip(lines[0], 30)} (+${lines.length - 1} lines)`;
+  if (isPath(piece) && piece.length > 32) return `…/${piece.split("/").filter(Boolean).slice(-2).join("/")}`;
+  return clip(piece.replace(/^https?:\/\/(www\.)?/, ""), 40);
+}
+
+function clip(text: string, max: number): string {
+  return text.length > max ? `${text.slice(0, max - 1)}…` : text;
+}
+
 function isPath(text: string): boolean {
   return /^~\/\S/.test(text) || /^\.{0,2}\/[^/\s]+\/\S/.test(text);
 }

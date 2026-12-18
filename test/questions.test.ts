@@ -249,6 +249,11 @@ describe("links a message mentions", () => {
     expect(
       copyables("Merge `feat/x` into `stable`, pause with `QA_PAUSED`, answer /allow or /deny. PR https://github.com/o/r/pull/1 in /Users/me/dev/app")
     ).toEqual(["https://github.com/o/r/pull/1", "/Users/me/dev/app"]);
+    const { copyLabel } = await import("../src/console.js");
+    expect(copyLabel("https://github.com/ePrep/student-interface/pull/1017")).toBe("student-interface#1017");
+    expect(copyLabel("/Users/me/dev/eprep-inc/student-interface-nightly")).toBe("…/eprep-inc/student-interface-nightly");
+    expect(copyLabel("npm test\nnpm run build")).toBe("npm test (+1 lines)");
+    expect(copyLabel("https://www.google.com")).toBe("google.com");
     const { linksIn } = await import("../src/console.js");
     const text = "PR (https://github.com/o/r/pull/12), CI at https://github.com/o/r/actions/runs/9. Again https://github.com/o/r/pull/12.";
     expect(linksIn(text)).toEqual(["https://github.com/o/r/pull/12", "https://github.com/o/r/actions/runs/9"]);
