@@ -3,7 +3,7 @@ import fs from "node:fs";
 import type Database from "better-sqlite3";
 import { MAX_ATTACHMENTS_PER_MESSAGE, attachmentRoot, blobPath, displayName, storeBlob } from "./attachments.js";
 import { folderSetting } from "./folders.js";
-import { resolveConvention, resolveTool } from "./presets.js";
+import { CONVENTION_PRESETS, LEAD_TEAM, resolveConvention, resolveTool } from "./presets.js";
 import { PANE_WOKEN, harnessFor } from "./invite.js";
 import { paneForAgent, workspaceName } from "./session.js";
 import type {
@@ -178,7 +178,7 @@ export function roomJoin(
   room: RoomInfo;
   participant: ParticipantInfo;
   created: boolean;
-  briefing: AgentBriefing | null;
+  briefing: Partial<AgentBriefing> | null;
   summary?: RoomSummary;
   nextAction: string;
 } {
@@ -225,7 +225,7 @@ export function roomJoin(
     room: result.room,
     participant,
     created: result.created,
-    briefing,
+    briefing: briefing && joinBriefing(briefing, roomLeads(db, params.room).has(params.agent)),
     ...(summary ? { summary } : {}),
     // Joining is not the job. Without this an agent reads a perfectly good
     // briefing and parks in room_wait, and the room stays silent until a human
@@ -235,6 +235,22 @@ export function roomJoin(
         ? "Start now: do the work your role in the briefing calls for, and publish what you are doing with room_send. Call room_wait only once you are blocked or waiting on a teammate."
         : "No charter is set for this room. Ask in room_send what the room is for, then call room_wait.") + catchUp + firstSummary + lookBack,
   };
+}
+
+/**
+ * What room_join sends: the roster already comes split into you and teammates,
+ * empty fields add nothing, and a teammate gets only the part of the lead's
+ * rules that concerns it.
+ */
+function joinBriefing(briefing: AgentBriefing, isLead: boolean): Partial<AgentBriefing> {
+  const { room: _room, roster: _roster, createdAt: _created, updatedAt: _updated, conventionPreset: _preset, ...rest } = briefing;
+  const conventions =
+    !isLead && rest.conventions ? rest.conventions.replace(CONVENTION_PRESETS.lead, LEAD_TEAM) : rest.conventions;
+  return Object.fromEntries(
+    Object.entries({ ...rest, conventions }).filter(
+      ([, value]) => value !== null && value !== false && !(Array.isArray(value) && !value.length)
+    )
+  ) as Partial<AgentBriefing>;
 }
 
 /** How many recent messages an agent rejoining a room without a summary reads. */

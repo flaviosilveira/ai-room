@@ -31,6 +31,26 @@ describe("room charter", () => {
 
   afterEach(() => db.close());
 
+  it("sends a teammate only its part of the lead's rules, and no empty or duplicated fields", () => {
+    roomSetCharter(db, {
+      room: "r",
+      conventionPreset: "caveman,lead",
+      roster: [
+        { agent: "claude", role: "lead" },
+        { agent: "codex", role: "reviewer" },
+      ],
+    });
+    const lead = roomJoin(db, { room: "r", agent: "claude" }).briefing!;
+    const mate = roomJoin(db, { room: "r", agent: "codex" }).briefing!;
+    expect(lead.conventions).toContain("[CLOSED #n]");
+    expect(mate.conventions).not.toContain("[CLOSED #n]");
+    expect(mate.conventions).toContain("Only the lead");
+    expect(mate.conventions!.length).toBeLessThan(lead.conventions!.length / 1.5);
+    expect(mate).not.toHaveProperty("roster");
+    expect(mate).not.toHaveProperty("proposal");
+    expect(mate.teammates!.map((t) => t.agent)).toEqual(["claude"]);
+  });
+
   it("gives a room opened under an older preset text the preset's current rules, and keeps hand-written ones", () => {
     const current = resolveConvention("caveman")!;
     db.prepare("UPDATE room_profiles SET conventions = ? WHERE room = 'r'").run(`${current.slice(0, 120)} (an older ending)`);
