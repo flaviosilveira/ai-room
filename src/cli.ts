@@ -850,7 +850,7 @@ async function askQuestions(session: string): Promise<void> {
       const files = mentionedFiles(all, process.cwd());
       const pieces = copyables(all);
       const actions = [
-        ...pieces.map((piece, i) => `/copy ${i + 1}    ${piece.includes("\n") ? `${piece.split("\n")[0]} …(${piece.split("\n").length} lines)` : piece}`),
+        ...pieces.map((piece, i) => `${`/copy ${i + 1}`.padEnd(10)} ${piece.includes("\n") ? `${piece.split("\n")[0]} …(${piece.split("\n").length} lines)` : piece}`),
         "/copy      the whole message",
         ...files.map((file, i) => `/open ${i + 1}    ${path.relative(process.cwd(), file) || file}`),
         "Enter      later",

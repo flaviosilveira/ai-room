@@ -246,6 +246,9 @@ describe("links a message mentions", () => {
     expect(
       copyables("Rode `gh pr checks 12 --repo o/r` e veja https://x.io/a. Log em ~/dev/app/logs/out.txt, pasta /tmp/run.\n```bash\nnpm test\nnpm run build\n```\nok `a`")
     ).toEqual(["npm test\nnpm run build", "gh pr checks 12 --repo o/r", "https://x.io/a", "~/dev/app/logs/out.txt", "/tmp/run"]);
+    expect(
+      copyables("Merge `feat/x` into `stable`, pause with `QA_PAUSED`, answer /allow or /deny. PR https://github.com/o/r/pull/1 in /Users/me/dev/app")
+    ).toEqual(["https://github.com/o/r/pull/1", "/Users/me/dev/app"]);
     const { linksIn } = await import("../src/console.js");
     const text = "PR (https://github.com/o/r/pull/12), CI at https://github.com/o/r/actions/runs/9. Again https://github.com/o/r/pull/12.";
     expect(linksIn(text)).toEqual(["https://github.com/o/r/pull/12", "https://github.com/o/r/actions/runs/9"]);

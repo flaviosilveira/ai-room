@@ -407,10 +407,21 @@ export function copyables(text: string): string[] {
   const found: string[] = [];
   for (const [, block] of text.matchAll(/```[^\n]*\n([\s\S]*?)```/g)) found.push(block.trimEnd());
   const outside = text.replace(/```[\s\S]*?```/g, " ");
-  for (const [, span] of outside.matchAll(/`([^`\n]+)`/g)) found.push(span.trim());
-  found.push(...linksIn(outside.replace(/`[^`\n]+`/g, " ")));
-  for (const [path] of outside.replace(/`[^`\n]+`/g, " ").matchAll(/(?<![\w/:])(?:~|\.{0,2})\/[\w@.~-]+(?:\/[\w@.~-]*)*/g)) found.push(path.replace(/[.,;:]+$/, ""));
-  return [...new Set(found.filter((item) => item.length > 2))];
+  for (const [, span] of outside.matchAll(/`([^`\n]+)`/g)) {
+    const piece = span.trim();
+    if (/\s/.test(piece) || /^https?:\/\//.test(piece) || isPath(piece)) found.push(piece);
+  }
+  const prose = outside.replace(/`[^`\n]+`/g, " ");
+  found.push(...linksIn(prose));
+  for (const [raw] of prose.matchAll(/(?<![\w/:])(?:~|\.{0,2})\/[\w@.~-]+(?:\/[\w@.~-]*)*/g)) {
+    const piece = raw.replace(/[.,;:]+$/, "");
+    if (isPath(piece)) found.push(piece);
+  }
+  return [...new Set(found)];
+}
+
+function isPath(text: string): boolean {
+  return /^~\/\S/.test(text) || /^\.{0,2}\/[^/\s]+\/\S/.test(text);
 }
 
 /** Files a message names that exist, relative to the room's directory: what /open offers. */
