@@ -53,7 +53,6 @@ PROTECTED = [
     "49375/say",
 ]
 
-SEPARATORS = {";", "&&", "||", "|", "&", "\n"}
 HARMLESS = re.compile(r"[0-9&]?>>?\s*/dev/null|[0-9]?>&[0-9]")
 HIDDEN = re.compile(r"\$\(|`|[<>]")
 READ_TOOL = re.compile(r"^(view_|list_|grep_|find_|codebase_|search_|read_resource|read_terminal)")
@@ -226,11 +225,12 @@ def unwrap(tokens):
 
 
 def parts(command):
-    lexer = shlex.shlex(command, posix=True, punctuation_chars=";&|")
+    lexer = shlex.shlex(command, posix=True, punctuation_chars=";&|\n")
     lexer.whitespace_split = True
+    lexer.whitespace = " \t\r"
     current, result = [], []
     for token in lexer:
-        if token in SEPARATORS:
+        if not token.strip(";&|\n") and token:
             result.append(current)
             current = []
         else:
@@ -403,6 +403,24 @@ def subject_of(harness, payload):
     return command if command is not None else f"{tool} {json.dumps(args, sort_keys=True)}"
 
 
+SPLIT = ("Not run, and nobody was asked: Claude cannot check a script of several commands against the human's ask rules. "
+         "Run its steps as separate plain commands, one per call, without loops, functions, variables, $( ) or pipes. "
+         "Plain commands outside those rules run without asking.")
+
+
+def unreadable(command, policy):
+    """
+    A script Claude stopped only because it could not read it: nothing in it is
+    on the lists. Its steps get checked one by one instead of taking the human's time.
+    """
+    if classify(command, policy) in ("ask", "deny") or critical(command, policy):
+        return False
+    try:
+        return "\n" in command.strip() or bool(HIDDEN.search(command)) or len(parts(command)) > 1
+    except ValueError:
+        return True
+
+
 def permission_request(payload, room, agent):
     """
     Claude's own prompt, which still comes for its settings' "ask" rules. Nobody
@@ -421,6 +439,8 @@ def permission_request(payload, room, agent):
         return
     elif room in policy["trustRooms"] or allowed_here(command, cwd, policy):
         why = "prompt answered by the human's policy"
+    elif os.environ.get("AI_ROOM_SKIP_PROMPTS") == "1" and unreadable(command, policy):
+        why, decision = "a script to split", {"behavior": "deny", "message": SPLIT}
     elif os.environ.get("AI_ROOM_SKIP_PROMPTS") == "1":
         reason, tier = "Claude's own settings ask for it", "lead" if routine(command, cwd, policy) else "human"
         allowed, answer = ask_human(room, agent, subject[:500] + input_shown(command, cwd), reason, tier)

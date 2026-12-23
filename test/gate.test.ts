@@ -150,6 +150,20 @@ describe.skipIf(!hasPython)("ai-room gate", { timeout: 30_000 }, () => {
     db.close();
     expect(prompt(unforeseen)?.behavior).toBe("allow");
     expect(prompt("gh api x -f y=z", { AI_ROOM_SKIP_PROMPTS: "" })).toBeUndefined();
+
+    const requests = () => {
+      const db = openDb(dbPath);
+      const count = pendingApprovals(db, "r").length;
+      db.close();
+      return count;
+    };
+    const asked = requests();
+    for (const script of ["W=src\nrg -n a $W\nrg -n b $W", 'F=$(git diff --name-only); echo "$F"', "for f in a b; do cat $f; done"]) {
+      expect(prompt(script)).toMatchObject({ behavior: "deny", message: expect.stringContaining("one per call") });
+    }
+    expect(requests()).toBe(asked);
+    expect(prompt("rg -n a src\npsql -c 'select 1'")).toMatchObject({ message: expect.stringContaining("Blocked until the human") });
+    expect(requests()).toBe(asked + 1);
     expect(run("claude", "claude", { hook_event_name: "PermissionRequest", tool_name: "AskUserQuestion", tool_input: { questions: [] } }, extra)).toBeFalsy();
   });
 
