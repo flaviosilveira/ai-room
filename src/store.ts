@@ -1320,7 +1320,8 @@ export function roomWho(
       row.unread > 0 &&
       Boolean(row.active) &&
       row.status === "working" &&
-      row.agent !== "human" &&
+      // Some names only post, such as a bridge from another chat; they never read.
+      row.wakeKind !== null &&
       unreadCalls(db, params.room, row.agent).messages.some((message) => now - message.createdAt > SILENT_WORKER_MS),
   }));
 }

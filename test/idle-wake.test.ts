@@ -565,6 +565,11 @@ describe("no state where an agent is both asleep and running", () => {
     expect(plain(renderParticipant({ ...who("codex"), waitActive: false }))).toMatch(/unread:1 NOT READING/);
     roomListen(db, { room: "r", agent: "codex" });
     expect(late()).toBe(false);
+
+    roomSend(db, { room: "r", agent: "bridge", message: "from another chat" });
+    roomSend(db, { room: "r", agent: "claude", message: "para todos" });
+    db.exec("UPDATE messages SET created_at = created_at - 360000");
+    expect(who("bridge")?.unreadLate ?? false).toBe(false);
   });
 
   it("never types into a pane whose agent says it is working", () => {

@@ -13,6 +13,8 @@ const HUMAN_WAITS_MS = 2 * 60_000;
 
 /** What moves on a screen where nothing happens: the elapsed time, and Codex's rotating tips under it. */
 const MOVING_LINE = /esc to (interrupt|cancel)|^\s*└/i;
+/** Only the end of the screen: a tip that comes or goes scrolls the top by a line. */
+const STILL_LINES = 8;
 const INTERRUPTED = /\binterrupted\b/i;
 
 export interface NudgeOptions {
@@ -59,7 +61,7 @@ export class Nudger {
       const row = byPane.get(key);
       if (!row || !pane.paneId) continue;
       const { state } = readPane(pane.text);
-      const text = pane.text.split("\n").filter((line) => !MOVING_LINE.test(line)).join("\n");
+      const text = pane.text.split("\n").filter((line) => line.trim() && !MOVING_LINE.test(line)).slice(-STILL_LINES).join("\n");
       const before = this.seen.get(key);
       const since = before && before.text === text && before.state === state ? before.since : now;
       this.seen.set(key, { text, state, since });

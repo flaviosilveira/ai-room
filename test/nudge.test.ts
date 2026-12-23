@@ -87,6 +87,17 @@ describe("bringing back agents the ordinary wake cannot reach", () => {
     expect(keys).toHaveLength(2);
   });
 
+  it("sees through what a waiting codex redraws at each poll", async () => {
+    const body = Array.from({ length: 12 }, (_, i) => `line ${i}`);
+    roomSend(db, { room: "r", agent: "claude", message: "ordem nova", to: ["codex"] });
+    screens.codex = [...body, "• Working (5m 09s • esc to interrupt)", "› Ask Codex to do anything"].join("\n");
+    await after(0);
+    screens.codex = [...body.slice(1), "", "• Waiting for background terminal (5m 11s • esc to interrupt) · /ps to view", "  └ sleep 877", "› Ask Codex to do anything"].join("\n");
+    await after(3 * MINUTE);
+    await after(3 * MINUTE);
+    expect(keys[0]).toBe("%codex ESC");
+  });
+
   it("does not cut a codex that is making progress, or a claude", async () => {
     roomSend(db, { room: "r", agent: "human", message: "oi", to: ["codex", "claude"], origin: "human" });
     for (let i = 0; i < 12; i += 1) {

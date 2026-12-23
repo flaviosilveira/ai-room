@@ -249,7 +249,10 @@ describe.skipIf(!hasPython)("ai-room gate", { timeout: 30_000 }, () => {
     for (const command of ["sleep 10", "tail -5 x.log", "tail -n 20 off.log", "npm test", "grep -rn sleep src", "while read u; do curl $u; sleep 1; done < urls", "git log --follow a.ts"]) {
       expect([command, codex(command)]).toEqual([command, "defer"]);
     }
-    expect(claude("sleep 900", {})).toBe("allow");
+    expect(claude("sleep 240; tail -3 x.log", {})).toBe("deny");
+    expect(claude("sleep 5; tail -3 x.log", {})).toBe("allow");
+    const background = { tool_name: "Bash", tool_input: { command: "sleep 900", run_in_background: true } };
+    expect(run("claude", "claude", background)?.hookSpecificOutput?.permissionDecision).toBe("allow");
   });
 
   it("lets Claude in free mode run anything off the lists", () => {

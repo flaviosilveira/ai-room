@@ -986,7 +986,8 @@ export async function runConsole(
                     rl,
                     p.unreadLate
                       ? `${C.alert}${C.bold}→ ${p.agent} has not read the room for over 5 minutes${C.reset}  ` +
-                          `it may be waiting inside a command: ${C.bold}/attach ${p.agent}${C.reset} and Esc wakes it`
+                          `look with ${C.bold}/attach ${p.agent}${C.reset}` +
+                          `${C.dim} (Esc brings it back; in Codex its commands go on, elsewhere Esc stops the one running)${C.reset}`
                       : `${C.alert}${C.bold}→ ${p.agent} needs you${C.reset} ${C.dim}(${p.status})${C.reset}  ` +
                           `use ${C.bold}/attach ${p.agent}${C.reset}`
                   );

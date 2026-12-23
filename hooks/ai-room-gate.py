@@ -273,7 +273,7 @@ def remote_command(segment):
 
 
 def waits_inside(command):
-    """A command that only waits. Codex reads no room message until it returns."""
+    """A command that only waits. The agent reads no room message until it returns."""
     seconds = sum(float(n) * {"m": 60, "h": 3600, "d": 86400}.get(unit, 1) for n, unit in SLEEP.findall(command))
     return seconds > MAX_SLEEP_SECONDS or bool(WAITS_ON.search(command))
 
@@ -511,6 +511,9 @@ def decide(harness, payload, room, agent):
     if harness == "codex" and command is not None and waits_inside(command):
         return "deny", ("no room message reaches you while a command waits. Leave the work running, call room_idle and end your turn: "
                         "a message wakes you. For a short pause use your clock sleep tool, which new input ends early")
+    if harness == "claude" and command is not None and not args.get("run_in_background") and waits_inside(command):
+        return "deny", ("no room message reaches you while a command waits. Run this same wait with run_in_background, "
+                        "then do other work or call room_idle and end your turn: its end wakes you, and so does a message")
     # A room the human handed over whole: past the deny list and ai-room's own
     # files, nothing waits for them. The harness's own checks still run.
     if room in policy["trustRooms"]:
