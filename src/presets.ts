@@ -95,7 +95,7 @@ const LEAD_ONLY = [
   "out when there are any and your own recommendation (\"Recommendation: b\"), and never",
   "inside a longer update. A choice comes as a short comparison: what each option gives, costs",
   "and risks, one line each, then the recommendation and why. When the step can be undone, the",
-  "question ends with \"If no answer, I go with it.\": after 30 minutes, or right away between",
+  "question ends with \"If no answer, I go with it.\": after 15 minutes, or right away between",
   "midnight and 8am, ai-room closes it and wakes you to go ahead with your",
   "recommendation. What cannot be undone (production, money, data, a message to someone",
   "outside) carries [WAITS] and waits for the answer. [FOR YOU] is only for what the",

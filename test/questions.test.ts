@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { openDb } from "../src/db/index.js";
 import { requestApproval } from "../src/approvals.js";
 import { watchPr } from "../src/prwatch.js";
-import { expireQuestions, openQuestions, questionProblem, roomCharter, roomHistory, roomBriefing, roomSetCharter, setRoomMandate, typeMandate, roomJoin, roomSend } from "../src/store.js";
+import { expireQuestions, overdueQuestions, openQuestions, questionProblem, roomCharter, roomHistory, roomBriefing, roomSetCharter, setRoomMandate, typeMandate, roomJoin, roomSend } from "../src/store.js";
 import { tmuxConfig } from "../src/session.js";
 
 describe("questions for the human", () => {
@@ -90,11 +90,21 @@ describe("a question the lead can go ahead on", () => {
     return db;
   };
 
-  it("closes after half an hour by day and leaves the plan and what cannot be undone", () => {
+  it("closes after 15 minutes by day and leaves the plan and what cannot be undone", () => {
     const db = setup(at(14));
-    expect(expireQuestions(db, at(14, 29))).toEqual([]);
-    expect(expireQuestions(db, at(14, 30))).toEqual(["r", "r"]);
-    expect(openQuestions(db, "r", at(14, 31)).map((q) => q.n)).toEqual([2, 4]);
+    expect(expireQuestions(db, at(14, 14))).toEqual([]);
+    expect(expireQuestions(db, at(14, 15))).toEqual(["r", "r"]);
+    expect(openQuestions(db, "r", at(14, 16)).map((q) => q.n)).toEqual([2, 4]);
+    db.close();
+  });
+
+  it("reminds once about the ones only the human can answer", () => {
+    const db = setup(at(14));
+    expireQuestions(db, at(14, 15));
+    const late = (since: number, now: number) => overdueQuestions(db, since, now).map(({ question }) => question.n);
+    expect(late(at(14, 13), at(14, 14))).toEqual([]);
+    expect(late(at(14, 14), at(14, 15))).toEqual([2, 4]);
+    expect(late(at(14, 15), at(14, 16))).toEqual([]);
     db.close();
   });
 
@@ -116,6 +126,9 @@ describe("a question the lead can go ahead on", () => {
     for (const ok of ["[FOR YOU #1] Ship it? [WAITS]", "[FOR YOU #1] Ship it? Sem resposta, sigo.", "[FOR YOU #1] [PLAN] Go?", "Is it green?", "[CLOSED #1] ok?"]) {
       expect([ok, questionProblem(ok)]).toEqual([ok, null]);
     }
+    expect(questionProblem("[FOR YOU #6] Two ways to post the fee. Recommendation: b")).toContain("question mark");
+    expect(questionProblem("**[FOR YOU #6]** Recommendation: b [WAITS]")).toContain("question mark");
+    expect(questionProblem("Correction to [FOR YOU #6]: the total is 664.04.")).toBeNull();
     expect(questionProblem("codex, what about [FOR YOU #1]?", ["codex"])).toBeNull();
   });
 });

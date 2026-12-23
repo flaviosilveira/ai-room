@@ -1066,7 +1066,7 @@ const numbers = (text: string, pattern: RegExp) => [...text.matchAll(pattern)].m
 const GOES_AHEAD = /\b(?:if no answer|sem resposta|se (?:voc[eê] |vc )?n[aã]o responder)\b/i;
 const PLAN = "[PLAN]";
 const WAITS = "[WAITS]";
-const ANSWER_WINDOW_MS = 30 * 60_000;
+const ANSWER_WINDOW_MS = 15 * 60_000;
 /** Local hours when the human sleeps and nothing is gained by waiting. */
 const NIGHT = { from: 0, to: 8 };
 /** The human may come back to a plan days later. */
@@ -1074,9 +1074,20 @@ const PLAN_TTL_MS = 14 * 24 * 3_600_000;
 
 const asksHuman = (text: string) => text.includes("?") && numbers(text, QUESTION).length > 0;
 
+/** A message that opens with the tag is meant as a question, even when its "?" was forgotten. */
+const OPENS_AS_QUESTION = /^[\s*_]*\[FOR YOU #\d+\]/;
+
 /** Every question says what happens without an answer, or the room stops on it for nothing. */
 export function questionProblem(message: string, to?: string[]): string | null {
-  if (!asksHuman(message) || (to?.length && !to.includes("human"))) return null;
+  if (to?.length && !to.includes("human")) return null;
+  if (OPENS_AS_QUESTION.test(message) && !message.includes("?")) {
+    return (
+      "Not sent: without a question mark this never reaches the human's questions, and the room would wait for nothing. " +
+      `If you need an answer, ask it with a "?" and say what happens without one: "If no answer, I go with it.", ${WAITS} or ${PLAN}. ` +
+      "If it is an update, send it again without the [FOR YOU] tag."
+    );
+  }
+  if (!asksHuman(message)) return null;
   if (GOES_AHEAD.test(message) || message.includes(PLAN) || message.includes(WAITS)) return null;
   return (
     "Not sent: say what happens if the human does not answer. If the step can be undone, give your recommendation and end with " +
@@ -1085,7 +1096,7 @@ export function questionProblem(message: string, to?: string[]): string | null {
 }
 
 /**
- * A question that says "If no answer, I go with it" closes after half an hour,
+ * A question that says "If no answer, I go with it" closes after 15 minutes,
  * or at once at night unless the human is around, and the asker is woken to go
  * ahead with its recommendation. Returns the rooms it wrote to.
  */
@@ -1108,13 +1119,26 @@ export function expireQuestions(db: Database.Database, now = Date.now()): string
       roomSend(db, {
         room,
         agent: "ai-room",
-        message: `[CLOSED #${question.n}] No answer from the human${asleep ? " and it is night" : " in 30 minutes"}: go ahead with your recommendation and say so in the room.`,
+        message: `[CLOSED #${question.n}] No answer from the human${asleep ? " and it is night" : " in 15 minutes"}: go ahead with your recommendation and say so in the room.`,
         to: [question.agent],
       });
       touched.push(room);
     }
   }
   return touched;
+}
+
+/** Questions only the human can answer whose 15 minutes ran out after `since`. */
+export function overdueQuestions(db: Database.Database, since: number, now = Date.now()): { room: string; question: OpenQuestion }[] {
+  const asked = db
+    .prepare("SELECT id, room FROM messages WHERE created_at > ? AND created_at <= ? AND agent != 'human' AND content LIKE '%[FOR YOU #%'")
+    .all(since - ANSWER_WINDOW_MS, now - ANSWER_WINDOW_MS) as { id: number; room: string }[];
+  const ids = new Set(asked.map((message) => message.id));
+  return [...new Set(asked.map((message) => message.room))].flatMap((room) =>
+    openQuestions(db, room, now)
+      .filter((question) => ids.has(question.messageId))
+      .map((question) => ({ room, question }))
+  );
 }
 
 /**
