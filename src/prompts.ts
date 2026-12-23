@@ -12,7 +12,7 @@ export const PROMPTS: readonly Prompt[] = [
     name: "questions",
     when: "I'm not sure how to ask for this",
     gives: "asks you 3 questions first",
-    ask: "Don't answer right away. Work out what I am really trying to solve, then ask me the 3 questions whose answers would improve your answer the most, all in one message marked [WAITS].",
+    ask: "Don't answer right away. Work out what I am really trying to solve, then ask me the 3 questions whose answers would improve your answer the most, all in one [FOR YOU #n] question marked [NEEDS YOUR OK].",
   },
   {
     name: "critique",

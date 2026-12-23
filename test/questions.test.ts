@@ -83,7 +83,8 @@ describe("a question the lead can go ahead on", () => {
     roomJoin(db, { room: "r", agent: "claude", role: "lead" });
     const ask = (message: string) => roomSend(db, { room: "r", agent: "claude", message, to: ["human"] });
     ask("[FOR YOU #1] Rename the column? Recommendation: yes. If no answer, I go with it.");
-    ask("[FOR YOU #2] Drop the old table? Recommendation: yes. [WAITS]");
+    ask("[FOR YOU #2] Drop the old table? Recommendation: yes. [NEEDS YOUR OK]");
+    ask("[FOR YOU #5] Asked before the tag changed? If no answer, I go with it. [WAITS]");
     ask("[FOR YOU #3] Recomendo a). Sigo? Se não responder, sigo com ela.");
     ask("[FOR YOU #4] [PLAN] Done when it ships. a) go, to the end. If no answer, I go with it?");
     db.prepare("UPDATE messages SET created_at = ?").run(asked);
@@ -94,7 +95,7 @@ describe("a question the lead can go ahead on", () => {
     const db = setup(at(14));
     expect(expireQuestions(db, at(14, 14))).toEqual([]);
     expect(expireQuestions(db, at(14, 15))).toEqual(["r", "r"]);
-    expect(openQuestions(db, "r", at(14, 16)).map((q) => q.n)).toEqual([2, 4]);
+    expect(openQuestions(db, "r", at(14, 16)).map((q) => q.n)).toEqual([2, 4, 5]);
     db.close();
   });
 
@@ -103,7 +104,7 @@ describe("a question the lead can go ahead on", () => {
     expireQuestions(db, at(14, 15));
     const late = (since: number, now: number) => overdueQuestions(db, since, now).map(({ question }) => question.n);
     expect(late(at(14, 13), at(14, 14))).toEqual([]);
-    expect(late(at(14, 14), at(14, 15))).toEqual([2, 4]);
+    expect(late(at(14, 14), at(14, 15))).toEqual([2, 4, 5]);
     expect(late(at(14, 15), at(14, 16))).toEqual([]);
     db.close();
   });
@@ -122,12 +123,15 @@ describe("a question the lead can go ahead on", () => {
   });
 
   it("has to say what happens without an answer", () => {
-    expect(questionProblem("[FOR YOU #1] Ship it? Recommendation: yes.")).toContain("[WAITS]");
-    for (const ok of ["[FOR YOU #1] Ship it? [WAITS]", "[FOR YOU #1] Ship it? Sem resposta, sigo.", "[FOR YOU #1] [PLAN] Go?", "Is it green?", "[CLOSED #1] ok?"]) {
+    expect(questionProblem("[FOR YOU #1] Ship it? Recommendation: yes.")).toContain("[NEEDS YOUR OK]");
+    for (const ok of ["[FOR YOU #1] Ship it? [NEEDS YOUR OK]", "[FOR YOU #1] Ship it? Sem resposta, sigo.", "[FOR YOU #1] [PLAN] Go?", "Is it green?", "[CLOSED #1] ok?"]) {
       expect([ok, questionProblem(ok)]).toEqual([ok, null]);
     }
     expect(questionProblem("[FOR YOU #6] Two ways to post the fee. Recommendation: b")).toContain("question mark");
-    expect(questionProblem("**[FOR YOU #6]** Recommendation: b [WAITS]")).toContain("question mark");
+    expect(questionProblem("**[FOR YOU #6]** Recommendation: b [NEEDS YOUR OK]")).toContain("question mark");
+    expect(questionProblem("Next: merge, deploy, production batches as [NEEDS YOUR OK].")).toContain("plain words");
+    expect(questionProblem("[FOR YOU #7] Drop the table? [WAITS]")).toContain("[NEEDS YOUR OK]");
+    expect(questionProblem("[WAITS] is the old name", ["codex"])).toBeNull();
     expect(questionProblem("Correction to [FOR YOU #6]: the total is 664.04.")).toBeNull();
     expect(questionProblem("codex, what about [FOR YOU #1]?", ["codex"])).toBeNull();
   });
@@ -155,7 +159,7 @@ describe("a plain yes to the plan", () => {
     for (const no of ["#7 b", "#7 a, mas sem mexer no banco", "ok?", "#8 a", "não", "apenas o passo 1", "adiciona um teste", "#7 a cor está errada", "pode explicar melhor", "vamos ver", "ok, como fica o PR3", "1 coisa só", "/mandate", "Approved #7: git push"]) {
       expect([no, mandateAfter(no)]).toEqual([no, false]);
     }
-    expect(mandateAfter("sim", "[FOR YOU #8] Other one? [WAITS]")).toBe(false);
+    expect(mandateAfter("sim", "[FOR YOU #8] Other one? [NEEDS YOUR OK]")).toBe(false);
   });
 
   it("is never an agent's to give, and ends with the next plan", () => {

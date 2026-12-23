@@ -1065,7 +1065,10 @@ const numbers = (text: string, pattern: RegExp) => [...text.matchAll(pattern)].m
 
 const GOES_AHEAD = /\b(?:if no answer|sem resposta|se (?:voc[eê] |vc )?n[aã]o responder)\b/i;
 const PLAN = "[PLAN]";
-const WAITS = "[WAITS]";
+const NEEDS_OK = "[NEEDS YOUR OK]";
+/** What the tag was called before; rooms already open still know it by this name. */
+const OLD_NEEDS_OK = "[WAITS]";
+const onlyHuman = (text: string) => text.includes(PLAN) || text.includes(NEEDS_OK) || text.includes(OLD_NEEDS_OK);
 const ANSWER_WINDOW_MS = 15 * 60_000;
 /** Local hours when the human sleeps and nothing is gained by waiting. */
 const NIGHT = { from: 0, to: 8 };
@@ -1080,18 +1083,25 @@ const OPENS_AS_QUESTION = /^[\s*_]*\[FOR YOU #\d+\]/;
 /** Every question says what happens without an answer, or the room stops on it for nothing. */
 export function questionProblem(message: string, to?: string[]): string | null {
   if (to?.length && !to.includes("human")) return null;
+  if (message.includes(OLD_NEEDS_OK)) {
+    return `Not sent: ${OLD_NEEDS_OK} is now ${NEEDS_OK}, and it goes only in the [FOR YOU #n] question itself. In a plan or an update say it in plain words, such as "I will ask for your ok before each batch". Then send it again.`;
+  }
   if (OPENS_AS_QUESTION.test(message) && !message.includes("?")) {
     return (
       "Not sent: without a question mark this never reaches the human's questions, and the room would wait for nothing. " +
-      `If you need an answer, ask it with a "?" and say what happens without one: "If no answer, I go with it.", ${WAITS} or ${PLAN}. ` +
+      `If you need an answer, ask it with a "?" and say what happens without one: "If no answer, I go with it.", ${NEEDS_OK} or ${PLAN}. ` +
       "If it is an update, send it again without the [FOR YOU] tag."
     );
   }
-  if (!asksHuman(message)) return null;
-  if (GOES_AHEAD.test(message) || message.includes(PLAN) || message.includes(WAITS)) return null;
+  if (!asksHuman(message)) {
+    return message.includes(NEEDS_OK)
+      ? `Not sent: ${NEEDS_OK} goes only in a [FOR YOU #n] question with a "?". If you need the ok now, ask it that way; if this is a plan or an update, say it in plain words, such as "I will ask for your ok before each batch".`
+      : null;
+  }
+  if (GOES_AHEAD.test(message) || onlyHuman(message)) return null;
   return (
     "Not sent: say what happens if the human does not answer. If the step can be undone, give your recommendation and end with " +
-    `"If no answer, I go with it."; if it cannot (production, money, data, a message to someone outside), add ${WAITS}; if it is the plan, add ${PLAN}. Then send it again.`
+    `"If no answer, I go with it."; if it cannot (production, money, data, a message to someone outside), add ${NEEDS_OK}; if it is the plan, add ${PLAN}. Then send it again.`
   );
 }
 
@@ -1111,7 +1121,7 @@ export function expireQuestions(db: Database.Database, now = Date.now()): string
   const touched: string[] = [];
   for (const { room } of rooms) {
     for (const question of openQuestions(db, room, now)) {
-      if (!GOES_AHEAD.test(question.text) || question.text.includes(PLAN) || question.text.includes(WAITS)) continue;
+      if (!GOES_AHEAD.test(question.text) || onlyHuman(question.text)) continue;
       const { created_at } = askedAt.get(question.messageId) as { created_at: number };
       const { at } = humanAt.get(room) as { at: number | null };
       const asleep = night && now - (at ?? 0) > ANSWER_WINDOW_MS;
