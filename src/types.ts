@@ -83,6 +83,8 @@ export interface MessageInfo {
  */
 export interface ParticipantView extends ParticipantInfo {
   unread: number;
+  /** Working, with a message that calls it unread past SILENT_WORKER_MS. */
+  unreadLate?: boolean;
   waitActive: boolean;
 }
 

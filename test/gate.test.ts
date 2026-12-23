@@ -241,6 +241,17 @@ describe.skipIf(!hasPython)("ai-room gate", { timeout: 30_000 }, () => {
     expect(codex("rm -rf /")?.hookSpecificOutput?.permissionDecision).toBe("deny");
   });
 
+  it("keeps codex from waiting inside a command, where no message reaches it", () => {
+    const codex = (command: string) => run("codex", "codex", { tool_name: "Bash", tool_input: { command } })?.hookSpecificOutput?.permissionDecision ?? "defer";
+    for (const command of ["sleep 900", "sleep 5m", "while true; do gh pr view 1; sleep 30; done", "until grep -q done x.log\ndo\n sleep 5\ndone", "tail -f x.log", "tail -n 5 -F x.log", "gh run watch 12", "gh pr checks 4 --watch"]) {
+      expect([command, codex(command)]).toEqual([command, "deny"]);
+    }
+    for (const command of ["sleep 10", "tail -5 x.log", "tail -n 20 off.log", "npm test", "grep -rn sleep src", "while read u; do curl $u; sleep 1; done < urls", "git log --follow a.ts"]) {
+      expect([command, codex(command)]).toEqual([command, "defer"]);
+    }
+    expect(claude("sleep 900", {})).toBe("allow");
+  });
+
   it("lets Claude in free mode run anything off the lists", () => {
     expect(claude("npm run build", {})).toBe("allow");
     expect(claude("git push origin main", {})).toBe("deny");

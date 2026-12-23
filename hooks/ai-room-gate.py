@@ -57,6 +57,10 @@ HARMLESS = re.compile(r"[0-9&]?>>?\s*/dev/null|[0-9]?>&[0-9]")
 HIDDEN = re.compile(r"\$\(|`|[<>]")
 READ_TOOL = re.compile(r"^(view_|list_|grep_|find_|codebase_|search_|read_resource|read_terminal)")
 EDIT_TOOL = re.compile(r"(write|replace|edit|create|delete|move|rename|patch)", re.I)
+SLEEP = re.compile(r"\bsleep\s+(\d+(?:\.\d+)?)([smhd]?)(?!\w)")
+# Loops that only wait, and commands that follow something until it ends.
+WAITS_ON = re.compile(r"\b(?:while|until)\b(?!\s+(?:IFS=\S*\s+)?read\b).*?\bsleep\s+[\d$]|\btail\b[^|;&\n]*\s(?:-[a-zA-Z0-9]*[fF]\b|--follow)|\bgh\s+run\s+watch\b|\bgh\s+pr\s+checks\b[^|;&\n]*--watch\b", re.S)
+MAX_SLEEP_SECONDS = 60
 ROOM_TOOL = re.compile(r"(^mcp:ai-room/|(^|_)room_[a-z_]+$)")
 SCRATCH = [os.path.join(HOME, ".gemini", "antigravity-cli", "brain"), "/tmp", "/private/tmp"]
 
@@ -266,6 +270,12 @@ def remote_command(segment):
         option = tokens[i]
         i += 2 if len(option) == 2 and option[1] in SSH_OPTIONS_WITH_VALUE else 1
     return " ".join(tokens[i + 1:]) or None
+
+
+def waits_inside(command):
+    """A command that only waits. Codex reads no room message until it returns."""
+    seconds = sum(float(n) * {"m": 60, "h": 3600, "d": 86400}.get(unit, 1) for n, unit in SLEEP.findall(command))
+    return seconds > MAX_SLEEP_SECONDS or bool(WAITS_ON.search(command))
 
 
 def critical(command, policy):
@@ -498,6 +508,9 @@ def decide(harness, payload, room, agent):
         return "deny", "on the deny list"
     if not room:
         return ("ask", "no room to ask in") if harness == "agy" else (None, "")
+    if harness == "codex" and command is not None and waits_inside(command):
+        return "deny", ("no room message reaches you while a command waits. Leave the work running, call room_idle and end your turn: "
+                        "a message wakes you. For a short pause use your clock sleep tool, which new input ends early")
     # A room the human handed over whole: past the deny list and ai-room's own
     # files, nothing waits for them. The harness's own checks still run.
     if room in policy["trustRooms"]:

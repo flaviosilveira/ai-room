@@ -26,6 +26,7 @@ import { TOOL_CATALOG } from "./catalog.js";
 import { RoomWaitRegistry, withWaitLiveness } from "./wait.js";
 import { WakeService } from "./wake.js";
 import { QUOTA_POLL_MS, QuotaMonitor, agyUsage } from "./quota.js";
+import { NUDGE_POLL_MS, Nudger } from "./nudge.js";
 import { agentPanes } from "./session.js";
 import { PR_POLL_MS, ghFetchPr, ghViewer, pollPrWatches } from "./prwatch.js";
 
@@ -200,6 +201,23 @@ export function createHttpApp(
   }, QUOTA_POLL_MS);
   quotaTimer.unref();
 
+  const nudger = new Nudger(db, { panes: agentPanes });
+  let nudging = false;
+  const nudgeTimer = setInterval(() => {
+    if (nudging) return;
+    nudging = true;
+    nudger
+      .check()
+      .then((done) => done.forEach((line) => console.error(`[nudge] ${line}`)))
+      .catch(() => {
+        /* retried on the next tick */
+      })
+      .finally(() => {
+        nudging = false;
+      });
+  }, NUDGE_POLL_MS);
+  nudgeTimer.unref();
+
   let polling = false;
   let viewer = "";
   const prTimer = setInterval(() => {
@@ -337,7 +355,7 @@ export function createHttpApp(
         // It goes first: its roles decide which of the new messages the console shows.
         const participants = withWaitLiveness(room, roomWho(db, { room }), waitRegistry);
         const fingerprint = JSON.stringify(
-          participants.map((p) => [p.agent, p.role, p.status, p.statusDetail, p.active, p.waitActive, p.unread])
+          participants.map((p) => [p.agent, p.role, p.status, p.statusDetail, p.active, p.waitActive, p.unread, p.unreadLate])
         );
         if (fingerprint !== lastStatus) {
           lastStatus = fingerprint;

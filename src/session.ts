@@ -513,6 +513,11 @@ export function pasteIntoPane(paneId: string, text: string): { ok: boolean; erro
   return enter.ok ? { ok: true } : { ok: false, error: `tmux send-keys failed: ${enter.error}` };
 }
 
+export function pressEscape(paneId: string): { ok: boolean; error?: string } {
+  if (!tmuxBin()) return { ok: false, error: "tmux is not installed where this process can see it" };
+  return run(...tmuxArgv(["send-keys", "-t", paneId, "Escape"]));
+}
+
 /**
  * Types a slash command, which a paste would not always run as one. Ctrl-U
  * first: anything left in the composer would turn it into a message.

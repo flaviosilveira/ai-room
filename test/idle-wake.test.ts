@@ -553,6 +553,20 @@ describe("no state where an agent is both asleep and running", () => {
     expect(wakes()).toEqual([]);
   });
 
+  it("shows who has left a message for it unread too long while working", () => {
+    roomIdle(db, { room: "r", agent: "codex", wake: CODEX_WAKE });
+    roomListen(db, { room: "r", agent: "codex" });
+    roomSetStatus(db, { room: "r", agent: "codex", status: "working" });
+    roomSend(db, { room: "r", agent: "claude", message: "para você", to: ["codex"] });
+    const late = () => Boolean(roomWho(db, { room: "r" }).find((p) => p.agent === "codex")?.unreadLate);
+    expect(late()).toBe(false);
+    db.exec("UPDATE messages SET created_at = created_at - 360000");
+    expect(late()).toBe(true);
+    expect(plain(renderParticipant({ ...who("codex"), waitActive: false }))).toMatch(/unread:1 NOT READING/);
+    roomListen(db, { room: "r", agent: "codex" });
+    expect(late()).toBe(false);
+  });
+
   it("never types into a pane whose agent says it is working", () => {
     roomIdle(db, { room: "r", agent: "claude", wake: { kind: "tmux-pane", id: "airoom-sala-abcdef1234" } });
     roomListen(db, { room: "r", agent: "claude" });

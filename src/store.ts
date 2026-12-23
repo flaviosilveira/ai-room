@@ -929,7 +929,22 @@ export function roomLeads(db: Database.Database, room: string): Set<string> {
  * so being wrong costs one late read; a pane would take it as typed, over
  * whatever prompt is open, so those are left alone.
  */
-export const SILENT_WORKER_MS = 15 * 60_000;
+export const SILENT_WORKER_MS = 5 * 60_000;
+
+/** What this agent has not read, and which of it calls it. */
+export function unreadCalls(
+  db: Database.Database,
+  room: string,
+  agent: string
+): { cursor: number; unread: number; messages: { id: number; origin: string; recipients: string | null; createdAt: number }[] } {
+  const row = db.prepare("SELECT last_message_id as id FROM cursors WHERE room = ? AND agent = ?").get(room, agent) as { id: number } | undefined;
+  const cursor = row?.id ?? 0;
+  const unread = db
+    .prepare("SELECT id, agent, origin, recipients, created_at as createdAt FROM messages WHERE room = ? AND id > ? AND agent != ? ORDER BY id")
+    .all(room, cursor, agent) as { id: number; agent: string; origin: string; recipients: string | null; createdAt: number }[];
+  const leads = roomLeads(db, room);
+  return { cursor, unread: unread.length, messages: unread.filter((message) => callsAgent(message, agent, leads)) };
+}
 
 /** Agents in this room that are asleep and have something to come back for. */
 export function idleParticipantsWithUnread(
@@ -1278,8 +1293,9 @@ export function agentSessions(db: Database.Database, room: string): Record<strin
 
 export function roomWho(
   db: Database.Database,
-  params: { room: string }
-): (ParticipantInfo & { unread: number })[] {
+  params: { room: string },
+  now = Date.now()
+): (ParticipantInfo & { unread: number; unreadLate: boolean })[] {
   const rows = db
     .prepare(
       `SELECT p.room, p.agent, p.harness, p.role, p.joined_at as joinedAt,
@@ -1297,7 +1313,16 @@ export function roomWho(
     )
     .all(params.room) as (ParticipantRow & { unread: number })[];
 
-  return rows.map((row) => ({ ...toParticipant(row), unread: row.unread }));
+  return rows.map((row) => ({
+    ...toParticipant(row),
+    unread: row.unread,
+    unreadLate:
+      row.unread > 0 &&
+      Boolean(row.active) &&
+      row.status === "working" &&
+      row.agent !== "human" &&
+      unreadCalls(db, params.room, row.agent).messages.some((message) => now - message.createdAt > SILENT_WORKER_MS),
+  }));
 }
 
 export function roomLeave(

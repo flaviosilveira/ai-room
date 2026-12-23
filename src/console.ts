@@ -123,7 +123,7 @@ export function renderParticipant(
   staleMs = STATUS_STALE_MS
 ): string {
   const since = now - p.statusUpdatedAt;
-  const unread = p.unread > 0 ? ` unread:${p.unread}` : "";
+  const unread = p.unread > 0 ? ` unread:${p.unread}${p.unreadLate ? " NOT READING" : ""}` : "";
   const paint = (label: string, color: string) =>
     `${color}${p.agent}:${label}${C.reset}${unread ? `${C.warn}${unread}${C.reset}` : ""}`;
 
@@ -181,7 +181,7 @@ const ATTENTION_DELAY_MS = 20_000;
 /** Agents whose status means a human has to go look at them. */
 function needsAttention(participants: ParticipantView[]): ParticipantView[] {
   return participants.filter(
-    (p) => p.status === "approval_required" || p.status === "blocked"
+    (p) => p.status === "approval_required" || p.status === "blocked" || p.unreadLate
   );
 }
 
@@ -973,7 +973,7 @@ export async function runConsole(
           declared = new Map(participants.map((p) => [p.agent, p.status]));
           if (!statusPane) emit(rl, renderStatus(participants));
           const stuck = needsAttention(participants);
-          const fingerprint = stuck.map((p) => `${p.agent}:${p.status}`).join(",");
+          const fingerprint = stuck.map((p) => `${p.agent}:${p.unreadLate ? "not reading" : p.status}`).join(",");
           if (fingerprint !== alerted) {
             clearTimeout(alertTimer);
             // Codex reports approval_required before every escalation its own
@@ -984,8 +984,11 @@ export async function runConsole(
                 for (const p of stuck.filter((s) => declared.get(s.agent) === s.status)) {
                   emit(
                     rl,
-                    `${C.alert}${C.bold}→ ${p.agent} needs you${C.reset} ${C.dim}(${p.status})${C.reset}  ` +
-                      `use ${C.bold}/attach ${p.agent}${C.reset}`
+                    p.unreadLate
+                      ? `${C.alert}${C.bold}→ ${p.agent} has not read the room for over 5 minutes${C.reset}  ` +
+                          `it may be waiting inside a command: ${C.bold}/attach ${p.agent}${C.reset} and Esc wakes it`
+                      : `${C.alert}${C.bold}→ ${p.agent} needs you${C.reset} ${C.dim}(${p.status})${C.reset}  ` +
+                          `use ${C.bold}/attach ${p.agent}${C.reset}`
                   );
                 }
               }, ATTENTION_DELAY_MS);
