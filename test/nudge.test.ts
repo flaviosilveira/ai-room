@@ -5,7 +5,7 @@ import { Nudger } from "../src/nudge.js";
 import { workspaceName } from "../src/session.js";
 import { roomJoin, roomSend, roomSetStatus } from "../src/store.js";
 
-const BUSY = (time: string) => `• Running tests\n• Working (${time} • esc to interrupt)\n› Ask Codex to do anything`;
+const BUSY = (time: string) => `• Running tests\n• Working (${time} • esc to interrupt)\n  └ Tip: number ${time}\n› Ask Codex to do anything`;
 const CUT = "■ Conversation interrupted - use /feedback\n› Ask Codex to do anything";
 const QUIET = "Done for now.\n❯ ";
 

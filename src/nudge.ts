@@ -11,7 +11,8 @@ const GRACE_MS = 10_000;
 /** The human is in front of the room; a teammate can wait longer. */
 const HUMAN_WAITS_MS = 2 * 60_000;
 
-const BUSY_LINE = /esc to (interrupt|cancel)/i;
+/** What moves on a screen where nothing happens: the elapsed time, and Codex's rotating tips under it. */
+const MOVING_LINE = /esc to (interrupt|cancel)|^\s*└/i;
 const INTERRUPTED = /\binterrupted\b/i;
 
 export interface NudgeOptions {
@@ -58,8 +59,7 @@ export class Nudger {
       const row = byPane.get(key);
       if (!row || !pane.paneId) continue;
       const { state } = readPane(pane.text);
-      // The elapsed time on the busy line changes every second.
-      const text = pane.text.split("\n").filter((line) => !BUSY_LINE.test(line)).join("\n");
+      const text = pane.text.split("\n").filter((line) => !MOVING_LINE.test(line)).join("\n");
       const before = this.seen.get(key);
       const since = before && before.text === text && before.state === state ? before.since : now;
       this.seen.set(key, { text, state, since });
