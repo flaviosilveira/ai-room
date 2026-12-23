@@ -34,6 +34,7 @@ import {
   agentCommand,
   closeRoom,
   filesCommand,
+  invite,
   vimCopyArgs,
   joinPrompt,
   planWorkspace,
@@ -423,6 +424,12 @@ describe.skipIf(!tmux)("tmux workspace lifecycle (real tmux)", () => {
     for (const name of [claude, codex, session]) {
       expect(sessionExists(tmux!, name)).toBe(false);
     }
+  });
+
+  it("does not start a second copy of an agent its workspace already runs", () => {
+    ensureWorkspace(tmux!, session, process.cwd(), [pane("claude")]);
+    expect(invite(room, "claude", { driver: tmux, launcher: "claude" })).toMatchObject({ status: expect.stringMatching(/skipped|missing/) });
+    expect(sessionExists(tmux!, sessionName(room, "claude"))).toBe(false);
   });
 
   it("leaves another room's sessions alone when closing one", () => {

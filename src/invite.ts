@@ -18,6 +18,7 @@ import {
   selfCommand,
   clipboardCommand,
   workspaceName,
+  workspacePanes,
 } from "./session.js";
 import type { MultiplexerDriver, PaneSpec, WorkspaceResult } from "./session.js";
 import type { Effort, RosterEntry } from "./types.js";
@@ -488,6 +489,19 @@ export function invite(
       session,
       attachWith: driver.attach(session),
       error: `Session "${session}" already exists; left running.`,
+    };
+  }
+
+  const workspace = workspaceName(room);
+  if (driver.supportsPanes && sessionExists(driver, workspace) && workspacePanes(driver, workspace).includes(agent)) {
+    return {
+      agent,
+      command,
+      status: "skipped",
+      mode: "session",
+      session: workspace,
+      attachWith: driver.attach(workspace),
+      error: `already running in the workspace "${workspace}"; left as it is.`,
     };
   }
 
