@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { openDb } from "../src/db/index.js";
 import { requestApproval } from "../src/approvals.js";
 import { watchPr } from "../src/prwatch.js";
-import { expireQuestions, overdueQuestions, openQuestions, questionProblem, roomCharter, roomHistory, roomBriefing, roomSetCharter, setRoomMandate, typeMandate, roomJoin, roomSend } from "../src/store.js";
+import { expireQuestions, overdueQuestions, openQuestions, questionProblem, roomCharter, roomHistory, roomBriefing, roomSetCharter, setRoomMandate, typeMandate, roomJoin, roomSend, unquoted } from "../src/store.js";
 import { tmuxConfig } from "../src/session.js";
 
 describe("questions for the human", () => {
@@ -274,5 +274,17 @@ describe("links a message mentions", () => {
     const { linksIn } = await import("../src/console.js");
     const text = "PR (https://github.com/o/r/pull/12), CI at https://github.com/o/r/actions/runs/9. Again https://github.com/o/r/pull/12.";
     expect(linksIn(text)).toEqual(["https://github.com/o/r/pull/12", "https://github.com/o/r/actions/runs/9"]);
+  });
+});
+
+describe("text to paste elsewhere", () => {
+  it("loses the quote marks and lands in a code block", () => {
+    expect(unquoted("Message for Ana:\n\n> Hi! See **Settings**.\n>\n> Thanks!\n\nTell me when it is sent.")).toBe(
+      "Message for Ana:\n\n```\nHi! See *Settings*.\n\nThanks!\n```\n\nTell me when it is sent."
+    );
+  });
+
+  it("leaves everything else as it was", () => {
+    for (const text of ["a > b", ">5 minutes", "```\n> kept\n```", "**bold** stays", "run `x > y`"]) expect(unquoted(text)).toBe(text);
   });
 });

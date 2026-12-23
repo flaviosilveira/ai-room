@@ -20,6 +20,7 @@ import {
   roomListen,
   roomList,
   questionProblem,
+  unquoted,
   roomSend,
   roomSetStatus,
   roomSetSummary,
@@ -100,7 +101,7 @@ export function createAiRoomServer(
     async ({ room, agent, message, to }) => {
       const problem = questionProblem(message, to);
       if (problem) throw new Error(problem);
-      const result = roomSend(db, { room, agent, message, to });
+      const result = roomSend(db, { room, agent, message: unquoted(message), to });
       autoWatchPrs(db, { room, agent, message });
       waitRegistry.notify(room);
       // Anyone idle in this room is asleep by design; this is what brings them

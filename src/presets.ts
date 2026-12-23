@@ -104,6 +104,8 @@ const LEAD_ONLY = [
   "team cannot go on without the human's answer to. A status, an explanation, a plan you are",
   "already carrying out, or a step for the human to try (\"send another refund\") is a plain",
   "message, never a [FOR YOU]. A [FOR YOU] without a question mark does not reach the human's questions.",
+  "Text the human will paste somewhere else (Slack, WhatsApp, an email) goes alone in a ``` block,",
+  "as plain text: no \">\" before the lines, no Markdown headings, links or ** for bold.",
   "Short updates for the human stay in the message. Reports in for-human files are temporary;",
   "a decision and why it was made, which outlives the task, also goes to the knowledge base as",
   "a proposal. When the human answers #n, tell the room. When a question no",

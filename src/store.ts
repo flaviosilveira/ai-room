@@ -1077,6 +1077,35 @@ const PLAN_TTL_MS = 14 * 24 * 3_600_000;
 
 const asksHuman = (text: string) => text.includes("?") && numbers(text, QUESTION).length > 0;
 
+/**
+ * Quoted text is nearly always something for the human to paste elsewhere, where
+ * the ">" of each line comes along. Turns it into a code block, with the single
+ * asterisks Slack and WhatsApp use for bold.
+ */
+export function unquoted(message: string): string {
+  const out: string[] = [];
+  let quote: string[] = [];
+  let fenced = false;
+  const flush = () => {
+    if (!quote.length) return;
+    const text = quote.join("\n").trim();
+    out.push(text.includes("```") ? text : `\`\`\`\n${text.replace(/\*\*([^*\n]+)\*\*/g, "*$1*")}\n\`\`\``);
+    quote = [];
+  };
+  for (const line of message.split("\n")) {
+    const quoted = fenced ? null : /^ {0,3}>(?: (.*))?$/.exec(line);
+    if (quoted) {
+      quote.push(quoted[1] ?? "");
+      continue;
+    }
+    flush();
+    if (/^\s*```/.test(line)) fenced = !fenced;
+    out.push(line);
+  }
+  flush();
+  return out.join("\n");
+}
+
 /** A message that opens with the tag is meant as a question, even when its "?" was forgotten. */
 const OPENS_AS_QUESTION = /^[\s*_]*\[FOR YOU #\d+\]/;
 
