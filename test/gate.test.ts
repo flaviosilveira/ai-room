@@ -232,6 +232,14 @@ describe.skipIf(!hasPython)("ai-room gate", { timeout: 30_000 }, () => {
     expect(push(elsewhere, `cd ${project} && git push --force-with-lease origin feat/x`)).toBe("allow");
     expect(push(project, `cd ${project} && cd ${elsewhere} && git push --force-with-lease origin feat/x`)).toBe("deny");
     expect(push(project, `cd ${elsewhere} && git push --force-with-lease origin feat/x`)).toBe("deny");
+    expect(push(project, `cat notes.txt; cd ${project}/wt && git push --force-with-lease origin feat/x 2>&1 | tail -2`)).toBe("allow");
+    expect(push(project, `cat notes.txt; cd ${elsewhere} && git push --force-with-lease origin feat/x`)).toBe("deny");
+    expect(push(elsewhere, `cat notes.txt; cd ${project} && git push --force-with-lease origin feat/x`)).toBe("deny");
+    expect(push(project, `psql; cd ${project} && git push --force-with-lease origin feat/x`)).toBe("deny");
+    expect(push(onMain, `ls; cd ${project} && git push --force-with-lease`)).toBe("deny");
+    expect(push(project, "which psql; psql --help 2>&1 | head -20")).toBe("allow");
+    expect(push(project, "psql --help; psql -c 'select 1'")).toBe("deny");
+    expect(push(project, "psql -c --help")).toBe("deny");
     expect(push(project, "git push --force-with-lease origin +feat/x")).toBe("deny");
     expect(push(project, "git push --force-with-lease origin --delete feat/x")).toBe("deny");
 

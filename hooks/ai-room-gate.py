@@ -161,18 +161,22 @@ def allowed_here(command, cwd, policy):
         return False
     if HIDDEN.search(command):
         return False
-    # A leading `cd <folder>` moves the check to that folder; any other cd leaves it.
-    if segments and segments[0].split()[0] == "cd" and len(segments[0].split()) == 2:
-        here = os.path.realpath(os.path.join(here, os.path.expanduser(segments[0].split()[1])))
-        segments = segments[1:]
-    if any(CHANGES_DIR.search(s) for s in segments):
-        return False
-    rules = [(prefix, rule) for root, prefix, rule in policy["allowIn"] if inside(here, [root])]
-    if not rules:
-        return False
-    risky = [s for s in segments if classify(s, policy) in ("ask", "deny") or critical(s, policy)]
+    risky_one = lambda s: classify(s, policy) in ("ask", "deny") or critical(s, policy)
+    folders = [here]
+    moves = [i for i, s in enumerate(segments) if CHANGES_DIR.search(s)]
+    if moves:
+        # One `cd <folder>`, with nothing risky before it, moves the check to that folder. When
+        # it is not the first step it may not run, so the starting folder has to allow it too.
+        words = segments[moves[0]].split()
+        if len(moves) > 1 or words[0] != "cd" or len(words) != 2 or any(map(risky_one, segments[:moves[0]])):
+            return False
+        target = os.path.realpath(os.path.join(here, os.path.expanduser(words[1])))
+        folders = [here, target] if moves[0] else [target]
+        segments = segments[moves[0] + 1:]
+    risky = [s for s in segments if risky_one(s)]
 
-    def covered(segment):
+    def covered(segment, here):
+        rules = [(prefix, rule) for root, prefix, rule in policy["allowIn"] if inside(here, [root])]
         if PLAIN_FORCE.search(segment) or DESTRUCTIVE_PUSH.search(segment) or ADMIN_MERGE.search(segment):
             return False
         if LEASE.search(segment):
@@ -184,7 +188,7 @@ def allowed_here(command, cwd, policy):
                     return False
         return any(rule.match(segment) and (not LEASE.search(segment) or LEASE.search(prefix)) for prefix, rule in rules)
 
-    return bool(risky) and all(covered(s) for s in risky)
+    return bool(risky) and all(covered(s, folder) for s in risky for folder in folders)
 
 
 def re_prefix(prefix):
@@ -242,7 +246,9 @@ def parts(command):
         else:
             current.append(token)
     result.append(current)
-    return [" ".join(unwrap(p)) for p in result if p]
+    commands = [unwrap(p) for p in result if p]
+    # `db-rw --help` runs nothing.
+    return [" ".join(c) for c in commands if c[1:] not in (["--help"], ["--version"])]
 
 
 def classify(command, policy):
