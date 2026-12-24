@@ -25,7 +25,7 @@ import {
   wakeArgv,
   wakeMessage,
 } from "../src/wake.js";
-import { renderParticipant } from "../src/console.js";
+import { newAttention, renderParticipant } from "../src/console.js";
 import { harnessFor, joinPrompt } from "../src/invite.js";
 import { reuseVerdict, classifyJoins } from "../src/open.js";
 import { spawnSync } from "node:child_process";
@@ -560,6 +560,8 @@ describe("no state where an agent is both asleep and running", () => {
     roomSend(db, { room: "r", agent: "claude", message: "para você", to: ["codex"] });
     const late = () => Boolean(roomWho(db, { room: "r" }).find((p) => p.agent === "codex")?.unreadLate);
     expect(late()).toBe(false);
+    db.exec("UPDATE messages SET created_at = created_at - 600000");
+    expect(late()).toBe(false);
     db.exec("UPDATE messages SET created_at = created_at - 360000");
     expect(late()).toBe(true);
     expect(plain(renderParticipant({ ...who("codex"), waitActive: false }))).toMatch(/unread:1 NOT READING/);
@@ -568,8 +570,18 @@ describe("no state where an agent is both asleep and running", () => {
 
     roomSend(db, { room: "r", agent: "bridge", message: "from another chat" });
     roomSend(db, { room: "r", agent: "claude", message: "para todos" });
-    db.exec("UPDATE messages SET created_at = created_at - 360000");
+    db.exec("UPDATE messages SET created_at = created_at - 960000");
     expect(who("bridge")?.unreadLate ?? false).toBe(false);
+  });
+
+  it("says once that an agent needs the human, and again only after it recovers", () => {
+    const view = (agent: string, status: "blocked" | "working", unreadLate = false) => ({ ...who("codex"), agent, status, unreadLate, waitActive: false });
+    const announced = new Set(["codex:not reading"]);
+    const names = (...views: ReturnType<typeof view>[]) => newAttention(views, announced).map((p) => p.agent);
+    expect(names(view("codex", "working", true))).toEqual([]);
+    expect(names(view("codex", "working", true), view("claude", "blocked"))).toEqual(["claude"]);
+    expect(names()).toEqual([]);
+    expect(names(view("codex", "working", true))).toEqual(["codex"]);
   });
 
   it("never types into a pane whose agent says it is working", () => {

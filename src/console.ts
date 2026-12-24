@@ -185,6 +185,15 @@ function needsAttention(participants: ParticipantView[]): ParticipantView[] {
   );
 }
 
+const attentionKey = (p: ParticipantView) => `${p.agent}:${p.unreadLate ? "not reading" : p.status}`;
+
+/** Leaves out what the console already said, until that agent recovers and gets stuck again. */
+export function newAttention(stuck: ParticipantView[], announced: Set<string>): ParticipantView[] {
+  const current = new Set(stuck.map(attentionKey));
+  for (const key of announced) if (!current.has(key)) announced.delete(key);
+  return stuck.filter((p) => !announced.has(attentionKey(p)));
+}
+
 /** The workspace's own tmux server binds all of these; screen keeps its default. */
 export const DETACH_KEYS = "F12 · Ctrl-b d (tmux) · Ctrl-a d (screen)";
 
@@ -837,6 +846,7 @@ export async function runConsole(
 
   // --- live feed -----------------------------------------------------------
   let alerted = "";
+  const announced = new Set<string>();
   let alertTimer: NodeJS.Timeout | undefined;
   // With a lead the human hears one voice; teammates' messages stay in the
   // room, and /all brings them back here.
@@ -972,8 +982,8 @@ export async function runConsole(
           leads = new Set(participants.filter((p) => p.active && p.role?.split(/,\s*/).includes("lead")).map((p) => p.agent));
           declared = new Map(participants.map((p) => [p.agent, p.status]));
           if (!statusPane) emit(rl, renderStatus(participants));
-          const stuck = needsAttention(participants);
-          const fingerprint = stuck.map((p) => `${p.agent}:${p.unreadLate ? "not reading" : p.status}`).join(",");
+          const stuck = newAttention(needsAttention(participants), announced);
+          const fingerprint = stuck.map(attentionKey).join(",");
           if (fingerprint !== alerted) {
             clearTimeout(alertTimer);
             // Codex reports approval_required before every escalation its own
@@ -982,10 +992,11 @@ export async function runConsole(
             if (fingerprint) {
               alertTimer = setTimeout(() => {
                 for (const p of stuck.filter((s) => declared.get(s.agent) === s.status)) {
+                  announced.add(attentionKey(p));
                   emit(
                     rl,
                     p.unreadLate
-                      ? `${C.alert}${C.bold}→ ${p.agent} has not read the room for over 5 minutes${C.reset}  ` +
+                      ? `${C.alert}${C.bold}→ ${p.agent} has not read the room for over 15 minutes${C.reset}  ` +
                           `look with ${C.bold}/attach ${p.agent}${C.reset}` +
                           `${C.dim} (Esc brings it back; in Codex its commands go on, elsewhere Esc stops the one running)${C.reset}`
                       : `${C.alert}${C.bold}→ ${p.agent} needs you${C.reset} ${C.dim}(${p.status})${C.reset}  ` +

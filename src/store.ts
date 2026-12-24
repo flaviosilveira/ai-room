@@ -930,6 +930,8 @@ export function roomLeads(db: Database.Database, room: string): Set<string> {
  * whatever prompt is open, so those are left alone.
  */
 export const SILENT_WORKER_MS = 5 * 60_000;
+/** Busy agents read within minutes and stuck ones are brought back by then; past this, the human has to look. */
+const UNREAD_LATE_MS = 15 * 60_000;
 
 /** What this agent has not read, and which of it calls it. */
 export function unreadCalls(
@@ -1325,7 +1327,7 @@ export function roomWho(
       row.status === "working" &&
       // Some names only post, such as a bridge from another chat; they never read.
       row.wakeKind !== null &&
-      unreadCalls(db, params.room, row.agent).messages.some((message) => now - message.createdAt > SILENT_WORKER_MS),
+      unreadCalls(db, params.room, row.agent).messages.some((message) => now - message.createdAt > UNREAD_LATE_MS),
   }));
 }
 
