@@ -255,6 +255,31 @@ describe.skipIf(!hasPython)("ai-room gate", { timeout: 30_000 }, () => {
     expect(run("claude", "claude", background)?.hookSpecificOutput?.permissionDecision).toBe("allow");
   });
 
+  it("refuses what the folder's own check refuses, and nothing when the check breaks", () => {
+    const work = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "airoom-check-")));
+    const repo = path.join(work, "repo");
+    fs.mkdirSync(repo);
+    const check = path.join(work, "check.sh");
+    const config = path.join(work, "config.json");
+    fs.writeFileSync(check, `#!/bin/sh\ncat > ${work}/seen.json\necho "run the tests first"\nexit 1\n`, { mode: 0o755 });
+    fs.writeFileSync(config, JSON.stringify({ checks: { [work]: { commands: ["gh pr ready"], run: check } } }));
+    const extra = { AI_ROOM_CONFIG: config, AI_ROOM_SKIP_PROMPTS: "1" };
+    const call = (harness: string, command: string, cwd: string) =>
+      run(harness, harness, harness === "agy" ? { toolCall: { name: "run_command", args: { CommandLine: command, Cwd: cwd } } } : { tool_name: "Bash", cwd, tool_input: { command } }, extra);
+    for (const harness of ["claude", "codex"]) {
+      const out = call(harness, "gh pr ready 7", repo)?.hookSpecificOutput;
+      expect([harness, out?.permissionDecision, out?.permissionDecisionReason]).toEqual([harness, "deny", "run the tests first"]);
+    }
+    expect(call("agy", "rtk gh pr ready 7", repo)).toMatchObject({ decision: "deny", reason: "run the tests first" });
+    expect(call("claude", `cd ${repo} && gh pr ready 7`, os.tmpdir())?.hookSpecificOutput?.permissionDecision).toBe("deny");
+    expect(JSON.parse(fs.readFileSync(path.join(work, "seen.json"), "utf8"))).toEqual({ command: "gh pr ready 7", cwd: repo });
+    expect(call("claude", "gh pr view 7", repo)?.hookSpecificOutput?.permissionDecision).toBe("allow");
+    expect(call("claude", "gh pr ready 7", os.tmpdir())?.hookSpecificOutput?.permissionDecision).toBe("allow");
+    fs.writeFileSync(check, "#!/bin/sh\nexit 3\n", { mode: 0o755 });
+    expect(call("claude", "gh pr ready 7", repo)?.hookSpecificOutput?.permissionDecision).toBe("allow");
+    fs.rmSync(work, { recursive: true, force: true });
+  });
+
   it("lets Claude in free mode run anything off the lists", () => {
     expect(claude("npm run build", {})).toBe("allow");
     expect(claude("git push origin main", {})).toBe("deny");

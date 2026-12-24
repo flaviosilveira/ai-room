@@ -9,6 +9,7 @@ In a room (the launcher sets AI_ROOM_ROOM and AI_ROOM_AGENT):
 
   touches ai-room's own state or a harness's settings  -> deny
   on the deny list                                     -> deny
+  refused by a check config.json names for the folder  -> deny, with its reason
   on the ask list                                      -> blocked and filed for the
                                                           human; allowed once after /allow
   anything else, Claude and Codex                      -> no answer: their own auto
@@ -30,6 +31,7 @@ import json, os, re, shlex, subprocess, sys, time, urllib.request
 PORT = os.environ.get("AI_ROOM_PORT", "49375")
 BASE_URL = f"http://127.0.0.1:{PORT}"
 POLICY_PATH = os.path.expanduser(os.environ.get("AI_ROOM_POLICY", "~/.ai-room/policy.json"))
+CONFIG_PATH = os.path.expanduser(os.environ.get("AI_ROOM_CONFIG", "~/.ai-room/config.json"))
 LOG_PATH = os.path.expanduser(os.environ.get("AI_ROOM_GATE_LOG", "~/.ai-room/logs/gate.log"))
 GRANTS_PATH = os.path.expanduser(os.environ.get("AI_ROOM_GATE_GRANTS", "~/.ai-room/gate-grants.json"))
 GRANT_SECONDS = 120
@@ -257,6 +259,43 @@ def classify(command, policy):
         return "ask"
     if segments and not HIDDEN.search(command) and all(hit("allow", s) for s in segments):
         return "allow"
+    return None
+
+
+def folder_check(command, cwd):
+    """
+    Why the folder's own check refuses this command, if it does. config.json's
+    `checks` names it: {"~/work": {"commands": ["gh pr ready"], "run": "~/bin/check"}}.
+    The check reads {"command", "cwd"} on stdin; exit 1 refuses, and what it
+    prints is the reason. One that breaks refuses nothing.
+    """
+    try:
+        with open(CONFIG_PATH) as handle:
+            checks = json.load(handle).get("checks") or {}
+        segments = parts(HARMLESS.sub(" ", command))
+    except (OSError, ValueError, AttributeError):
+        return None
+    here = os.path.realpath(cwd or os.getcwd())
+    for segment in segments:
+        words = segment.split()
+        if words[0] == "cd" and len(words) == 2:
+            here = os.path.realpath(os.path.join(here, os.path.expanduser(words[1])))
+            continue
+        for root, check in checks.items():
+            if not inside(here, [os.path.realpath(os.path.expanduser(root))]):
+                continue
+            if not any(re_prefix(prefix).match(segment) for prefix in check.get("commands", [])):
+                continue
+            try:
+                result = subprocess.run([os.path.expanduser(check["run"])], input=json.dumps({"command": segment, "cwd": here}),
+                                        capture_output=True, text=True, timeout=25)
+            except (OSError, KeyError, subprocess.SubprocessError) as error:
+                log(f"check for {root} failed: {error}")
+                continue
+            if result.returncode == 1 and result.stdout.strip():
+                return result.stdout.strip()
+            if result.returncode:
+                log(f"check for {root} exited {result.returncode}: {result.stderr.strip()[-200:]}")
     return None
 
 
@@ -514,6 +553,9 @@ def decide(harness, payload, room, agent):
     if harness == "claude" and command is not None and not args.get("run_in_background") and waits_inside(command):
         return "deny", ("no room message reaches you while a command waits. Run this same wait with run_in_background, "
                         "then do other work or call room_idle and end your turn: its end wakes you, and so does a message")
+    refused = folder_check(command, cwd) if command is not None else None
+    if refused:
+        return "deny", refused
     # A room the human handed over whole: past the deny list and ai-room's own
     # files, nothing waits for them. The harness's own checks still run.
     if room in policy["trustRooms"]:

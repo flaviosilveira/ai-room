@@ -93,6 +93,15 @@ win, and a room keeps its own charter once created.
 | `convention` | How agents write: `caveman` (terse), `ponytail` (simplest code), `rigorous` |
 | `mouse` | The mouse in the workspace (on by default) |
 
+`checks` names, by folder, a program that has the last word on some commands: a
+team's rule such as "tests before a pull request is ready". It reads
+`{"command", "cwd"}` on stdin; exit 1 refuses the command and what it prints is
+the reason the agent sees. The approvals gate runs it.
+
+```json
+{ "checks": { "~/work": { "commands": ["gh pr ready", "git push"], "run": "~/bin/pr-check" } } }
+```
+
 **`policy.json`** — what the approvals gate stops. Installed by
 `ai-room gate install`, it is a PreToolUse hook for Claude Code, Codex and agy.
 In a room, Claude and agy then work without asking, and what is in `ask` waits
