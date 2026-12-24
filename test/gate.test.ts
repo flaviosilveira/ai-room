@@ -5,7 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { openDb } from "../src/db/index.js";
-import { roomJoin } from "../src/store.js";
+import { roomJoin, roomLeave } from "../src/store.js";
 import { decideApproval, pendingApprovals } from "../src/approvals.js";
 
 /** Its own process, as in the unread hook test: the hook is spawned synchronously. */
@@ -95,6 +95,24 @@ describe.skipIf(!hasPython)("ai-room gate", { timeout: 30_000 }, () => {
     db.close();
     expect(agy("git push origin main")).toBe("allow");
     expect(agy("git push origin main")).toBe("deny");
+  });
+
+  it("lets an agent take back its own request, never another's", () => {
+    expect(agy("git push origin main")).toBe("deny");
+    const db = openDb(dbPath);
+    const mine = () => pendingApprovals(db, "r").find((a) => a.agent === "agy" && a.action === "git push origin main");
+    const { id } = mine()!;
+    expect(decideApproval(db, "r", id, false, "codex").ok).toBe(false);
+    expect(decideApproval(db, "r", id, true, "agy").ok).toBe(false);
+    expect(decideApproval(db, "r", id, false, "agy").ok).toBe(true);
+    expect(mine()).toBeUndefined();
+    expect(decideApproval(db, "r", id, true).ok).toBe(false);
+    expect(agy("git push origin main")).toBe("deny");
+    expect(mine()!.id).not.toBe(id);
+    roomLeave(db, { room: "r", agent: "agy" });
+    expect(mine()).toBeUndefined();
+    roomJoin(db, { room: "r", agent: "agy" });
+    db.close();
   });
 
   it("answers Claude's own prompt once for a request the human allowed", () => {

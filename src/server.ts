@@ -445,10 +445,11 @@ export function createAiRoomServer(
       description:
         "Lead, or the teammate the room names as the lead's reviewer. Answer a request the gate stopped and filed for you (the room message says \"asks #n\"). " +
         "Allow what is routine for the task; deny what you would not do yourself; leave it unanswered for the human when unsure. " +
-        "Requests that touch production, secrets or cannot be undone are the human's alone and are refused here.",
+        "Requests that touch production, secrets or cannot be undone are the human's alone and are refused here. " +
+        "Any agent: take back your own request with allow: false as soon as you no longer need it, so it leaves the human's list.",
       inputSchema: {
         room: z.string(),
-        agent: z.string().describe("Your own identifier: the lead's."),
+        agent: z.string().describe("Your own identifier."),
         id: z.number().int().positive(),
         allow: z.boolean(),
         reason: z.string().max(300).optional().describe("One line on why, shown to the teammate and the human."),

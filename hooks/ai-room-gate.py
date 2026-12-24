@@ -507,7 +507,9 @@ def blocked_message(answer, reason, tier):
         return f"This was denied (request #{answer.get('id')}). Do not retry it; find another way or ask in the room."
     who = "the human" if tier == "human" else "the lead or the human"
     return (f"Blocked until {who} allows it (request #{answer.get('id')}): {reason}. "
-            "Keep working on whatever does not need it; when you are told it is approved, run exactly the same thing again.")
+            "Keep working on whatever does not need it; when you are told it is approved, run exactly the same thing again. "
+            f"If you find another way or no longer need it, take it back at once with room_allow id {answer.get('id')}, allow false: "
+            "a request nobody needs still waits for the human.")
 
 
 def event(harness, payload):

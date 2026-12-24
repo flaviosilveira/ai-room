@@ -1339,6 +1339,8 @@ export function roomLeave(
          status_updated_at = ?, wake_kind = NULL, wake_id = NULL, wake_error = NULL
      WHERE room = ? AND agent = ?`
   ).run(Date.now(), Date.now(), params.room, params.agent);
+  // Nobody is left to run what it asked for.
+  db.prepare("UPDATE approvals SET status = 'used' WHERE room = ? AND agent = ? AND status = 'pending'").run(params.room, params.agent);
 }
 
 export function roomList(

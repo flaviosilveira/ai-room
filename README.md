@@ -105,7 +105,8 @@ the reason the agent sees. The approvals gate runs it.
 **`policy.json`** — what the approvals gate stops. Installed by
 `ai-room gate install`, it is a PreToolUse hook for Claude Code, Codex and agy.
 In a room, Claude and agy then work without asking, and what is in `ask` waits
-for you: `/allow <n>` in the console or a tap in the web view. `deny` is always
+for you: `/allow <n>` in the console or a tap in the web view. An agent that no
+longer needs its request takes it back, and it leaves your list. `deny` is always
 refused. Out of a room the gate does nothing.
 
 ```json

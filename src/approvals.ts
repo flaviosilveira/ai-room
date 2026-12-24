@@ -137,7 +137,8 @@ export function pendingApprovals(db: Database.Database, room: string): Approval[
  * An answer. The human answers anything open; the lead only `lead` requests,
  * never its own, and only while it is the lead; the lead's reviewer only the
  * lead's own `lead` requests. A denied request can still be
- * allowed later; a used one is done.
+ * allowed later; a used one is done. Whoever filed a request takes it back by
+ * denying it: it leaves the human's list, and the same command later asks anew.
  */
 export function decideApproval(
   db: Database.Database,
@@ -148,6 +149,13 @@ export function decideApproval(
   note?: string
 ): { ok: true; approval: Approval } | { ok: false; error: string } {
   const approval = db.prepare(`SELECT ${COLUMNS} FROM approvals WHERE id = ? AND room = ?`).get(id, room) as Approval | undefined;
+  if (approval && approval.agent === by && !allow && ["pending", "allowed"].includes(approval.status)) {
+    db.prepare("UPDATE approvals SET status = 'used', decided_by = ?, decided_at = ? WHERE id = ?").run(by, Date.now(), id);
+    if (approval.status === "pending") {
+      roomSend(db, { room, agent: by, origin: "system", to: ["human"], message: `${by} no longer needs #${id}${note ? `: ${note}` : ""}. It left your list.` });
+    }
+    return { ok: true, approval: { ...approval, status: "used", decidedBy: by } };
+  }
   if (!approval || !["pending", "denied"].includes(approval.status)) return { ok: false, error: `no open request #${id} in this room` };
   if (by !== "human") {
     if (approval.agent === by) return { ok: false, error: `#${id} is your own request; the human answers it` };
