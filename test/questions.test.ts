@@ -99,6 +99,20 @@ describe("a question the lead can go ahead on", () => {
     db.close();
   });
 
+  it("keeps a question whose asker waits for the answer, day and night", () => {
+    const db = setup(at(14));
+    for (const [n, end] of ["If no answer, I wait.", "Sem resposta, eu aguardo.", "Se você não responder, espero."].entries()) {
+      roomSend(db, { room: "r", agent: "claude", message: `[FOR YOU #${n + 6}] Approve the storage? ${end}`, to: ["human"] });
+    }
+    db.prepare("UPDATE messages SET created_at = ?").run(at(14));
+    expireQuestions(db, at(14, 15));
+    expect(openQuestions(db, "r", at(14, 16)).map((q) => q.n)).toEqual([2, 4, 5, 6, 7, 8]);
+    expect(overdueQuestions(db, at(14, 14), at(14, 15)).map(({ question }) => question.n)).toEqual([2, 4, 5, 6, 7, 8]);
+    db.prepare("UPDATE messages SET created_at = ?").run(at(3));
+    expect(expireQuestions(db, at(3, 1))).toEqual([]);
+    db.close();
+  });
+
   it("reminds once about the ones only the human can answer", () => {
     const db = setup(at(14));
     expireQuestions(db, at(14, 15));

@@ -1083,7 +1083,10 @@ const PLAN = "[PLAN]";
 const NEEDS_OK = "[NEEDS YOUR OK]";
 /** What the tag was called before; rooms already open still know it by this name. */
 const OLD_NEEDS_OK = "[WAITS]";
-const onlyHuman = (text: string) => text.includes(PLAN) || text.includes(NEEDS_OK) || text.includes(OLD_NEEDS_OK);
+/** "If no answer, I wait": the asker said it will not go ahead alone. */
+const WAITS_FOR_ANSWER = new RegExp(`${GOES_AHEAD.source}[^.?!\\n]*\\b(?:wait|hold|stop|espero|esperamos|aguardo|aguardamos|paro|paramos)\\b`, "i");
+const onlyHuman = (text: string) =>
+  text.includes(PLAN) || text.includes(NEEDS_OK) || text.includes(OLD_NEEDS_OK) || WAITS_FOR_ANSWER.test(text);
 const ANSWER_WINDOW_MS = 15 * 60_000;
 /** Local hours when the human sleeps and nothing is gained by waiting. */
 const NIGHT = { from: 0, to: 8 };
