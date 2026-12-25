@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- The reminder of a question left waiting was macOS only. It now also uses
+  `notify-send` on Linux and a Windows toast under WSL2, and rings the
+  terminal bell in the console; `ai-room doctor` says what the machine has.
 - The status bar shows the room's knowledge base next to its name (`kb:acme`).
 - The knowledge base stopped growing because rooms were left unbound and
   nothing reminded the lead. A new room now takes the base of earlier rooms

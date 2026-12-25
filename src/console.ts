@@ -473,6 +473,10 @@ export function withoutYou({ ifNoAnswer, goesAt }: { ifNoAnswer?: IfNoAnswer | n
   return ifNoAnswer === "plan" ? "the plan, waits for your yes" : "waits for your ok";
 }
 
+/** Whether a waiting question's reminder fell due after `since`, so each one rings once. */
+export const bellDue = (questions: { remindAt?: number }[], since: number, now: number): boolean =>
+  questions.some(({ remindAt }) => remindAt !== undefined && remindAt > since && remindAt <= now);
+
 /** /allow and /deny, shared by the console and the questions popup. */
 export async function answerApprovals(room: string, cmd: "allow" | "deny", args: string[]): Promise<{ text: string; decided: number[] }> {
   const [approvals, dbModule] = await Promise.all([import("./approvals.js"), import("./db/index.js")]);
@@ -900,11 +904,12 @@ export async function runConsole(
     let mandateShown: boolean | undefined;
     // Questions already open when the console starts stay in the row; only new ones pop up.
     let popped: Set<number> | null = null;
+    let bellsSince = Date.now();
     const refreshQuestions = async () => {
       try {
         const response = await fetch(`${options.baseUrl}/questions?room=${encodeURIComponent(room)}`);
         const { questions = [], knowledge = null, mandate = false } = (await response.json()) as {
-          questions?: { n: number; messageId: number; text: string; ifNoAnswer?: IfNoAnswer | null; goesAt?: number }[];
+          questions?: { n: number; messageId: number; text: string; ifNoAnswer?: IfNoAnswer | null; goesAt?: number; remindAt?: number }[];
           knowledge?: string | null;
           mandate?: boolean;
         };
@@ -924,6 +929,10 @@ export async function runConsole(
           questionRow = row;
           showQuestionRow(driver!, workspace, row || null);
         }
+        const now = Date.now();
+        // tmux passes the bell on to the terminal, over SSH too.
+        if (bellDue(questions, bellsSince, now)) process.stdout.write("\x07");
+        bellsSince = now;
         if (!popped) popped = new Set(questions.map((q) => q.messageId));
         const fresh = questions.filter((q) => !popped!.has(q.messageId));
         // Only once it is on screen: a question that came while nobody was attached pops up on return.

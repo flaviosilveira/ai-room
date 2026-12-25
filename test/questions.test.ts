@@ -335,6 +335,17 @@ describe("links a message mentions", () => {
   });
 });
 
+describe("the bell of a question left waiting", () => {
+  it("rings once when the reminder falls due, and never for one that goes ahead alone", async () => {
+    const { bellDue } = await import("../src/console.js");
+    const waiting = [{ remindAt: 1000 }];
+    expect(bellDue(waiting, 900, 999)).toBe(false);
+    expect(bellDue(waiting, 999, 1000)).toBe(true);
+    expect(bellDue(waiting, 1000, 1100)).toBe(false);
+    expect(bellDue([{ goesAt: 1000 } as { remindAt?: number }], 900, 1100)).toBe(false);
+  });
+});
+
 describe("text to paste elsewhere", () => {
   it("loses the quote marks and lands in a code block", () => {
     expect(unquoted("Message for Ana:\n\n> Hi! See **Settings**.\n>\n> Thanks!\n\nTell me when it is sent.")).toBe(

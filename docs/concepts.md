@@ -818,7 +818,7 @@ MIT
 A lead's `[FOR YOU #n]` question declares what happens without an answer in `room_send`'s `ifNoAnswer`. ai-room obeys that field and never the wording, and the question's window and row show it:
 
 - `go`: for a step that can be undone. After 15 minutes the lead goes ahead with its recommendation. From midnight to 8am (this machine's time) it goes ahead at once, unless you wrote in the room in the last 15 minutes. The question's window closes with it, unless you are typing.
-- `wait`: for what cannot be undone. It waits for you; on macOS a notification reminds you once, after 15 minutes.
+- `wait`: for what cannot be undone. It waits for you, and reminds you once, after 15 minutes: a desktop notification (`osascript` on macOS, `notify-send` on Linux, a Windows toast under WSL2) and the terminal bell in the console, which also works over SSH. `ai-room doctor` says which one this machine has.
 - `plan`: the plan. It waits for you, and a plain yes turns the mandate on.
 
 A session opened before the field existed can still say it in words ("If no answer, I go with it.", `[NEEDS YOUR OK]`, `[PLAN]`). ai-room tells it how the words were read and to use the field; a question with neither is refused.

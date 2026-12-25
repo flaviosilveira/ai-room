@@ -5,6 +5,7 @@ import path from "node:path";
 import { TOOL_NAMES } from "./catalog.js";
 import { hookStatus } from "./hooks.js";
 import { LAUNCHERS, filesCommand, onPath } from "./invite.js";
+import { desktopNotifier, underWsl } from "./notify.js";
 import { TOOL_CHECKS, toolInstalled } from "./presets.js";
 import { detectMultiplexer, clipboardCommand, mux, tmuxBin, tmuxSocket } from "./session.js";
 import { claudeDir, claudeJson, codexDir } from "./platform.js";
@@ -198,6 +199,7 @@ export async function runChecks(port: number, home = os.homedir()): Promise<Chec
     detail: clipboard ? "available" : "no clipboard tool",
     fix: clipboard ? undefined : "install wl-clipboard (Wayland) or xclip (X11)",
   });
+  add(notificationCheck());
   const settings = read(path.join(claudeDir(home), "settings.json"));
   const readable = settings.includes(path.join(home, ".ai-room", "attachments")) || settings.includes("~/.ai-room/attachments");
   if (onPath("claude")) {
@@ -210,6 +212,17 @@ export async function runChecks(port: number, home = os.homedir()): Promise<Chec
     });
   }
   return checks;
+}
+
+/** How a question left waiting reaches the human outside the room. */
+export function notificationCheck(
+  notifier = desktopNotifier(),
+  headless = process.platform === "linux" && !underWsl() && !process.env.DISPLAY && !process.env.WAYLAND_DISPLAY
+): Check {
+  const check = { section: "workspace", name: "notifications" };
+  if (headless) return { ...check, level: "warn", detail: "no desktop in this session; the console rings the terminal bell" };
+  if (notifier) return { ...check, level: "ok", detail: `desktop, through ${path.basename(notifier.bin)}` };
+  return { ...check, level: "warn", detail: "only the terminal bell", fix: "install notify-send (Debian and Ubuntu: sudo apt install libnotify-bin)" };
 }
 
 const MARK: Record<CheckLevel, string> = { ok: "✓", warn: "!", fail: "✗" };

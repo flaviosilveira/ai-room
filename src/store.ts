@@ -1076,6 +1076,8 @@ export interface OpenQuestion {
   ifNoAnswer: IfNoAnswer | null;
   /** When the asker goes ahead alone, for a "go" question. */
   goesAt?: number;
+  /** When the human is reminded, for a question that waits. */
+  remindAt?: number;
   /** What the asker said since the human last spoke: a question often points at "the plan above". */
   context?: string[];
 }
@@ -1254,9 +1256,9 @@ export function openQuestions(db: Database.Database, room: string, now = Date.no
       const { id: messageId, agent, content, created_at, if_no_answer } = event.ask;
       if (!asksHuman(content, if_no_answer ?? undefined)) continue;
       const ifNoAnswer = if_no_answer ?? impliedAnswer(content);
-      const goesAt = ifNoAnswer === "go" ? { goesAt: created_at + ANSWER_WINDOW_MS } : {};
+      const due = { [ifNoAnswer === "go" ? "goesAt" : "remindAt"]: created_at + ANSWER_WINDOW_MS };
       for (const n of numbers(content, QUESTION)) {
-        open.set(n, { n, messageId, agent, text: content.trim(), ifNoAnswer, ...goesAt });
+        open.set(n, { n, messageId, agent, text: content.trim(), ifNoAnswer, ...due });
       }
     } else if ("reply" in event && event.reply !== undefined) {
       // Commands and the console's own approval notices are not answers.

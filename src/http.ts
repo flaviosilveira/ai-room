@@ -1,4 +1,3 @@
-import { execFile } from "node:child_process";
 import type Database from "better-sqlite3";
 import { createMcpExpressApp } from "@modelcontextprotocol/sdk/server/express.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
@@ -26,16 +25,10 @@ import { TOOL_CATALOG } from "./catalog.js";
 import { RoomWaitRegistry, withWaitLiveness } from "./wait.js";
 import { WakeService } from "./wake.js";
 import { QUOTA_POLL_MS, QuotaMonitor, agyUsage } from "./quota.js";
+import { notifyDesktop } from "./notify.js";
 import { NUDGE_POLL_MS, Nudger } from "./nudge.js";
 import { agentPanes } from "./session.js";
 import { PR_POLL_MS, ghFetchPr, ghViewer, pollPrWatches } from "./prwatch.js";
-
-/** A question left waiting shows up on the desktop, whatever room the human is looking at. */
-function notifyDesktop(title: string, text: string): void {
-  if (process.platform !== "darwin") return;
-  const script = "on run argv\ndisplay notification (item 2 of argv) with title (item 1 of argv)\nend run";
-  execFile("osascript", ["-e", script, title, text], () => {});
-}
 
 export function createHttpApp(
   db: Database.Database,
