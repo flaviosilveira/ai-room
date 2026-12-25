@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- `ai-room say <room>` and `ai-room say --all` write as the human from any
+  terminal. A message to every room answers no question and approves no plan.
+- An agent about to run out of quota used to be news for the human only. The
+  room now names who takes its open work, at 10% left or when the plan ends.
 - The reminder of a question left waiting was macOS only. It now also uses
   `notify-send` on Linux and a Windows toast under WSL2, and rings the
   terminal bell in the console; `ai-room doctor` says what the machine has.

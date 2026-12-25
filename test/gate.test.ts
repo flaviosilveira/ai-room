@@ -82,6 +82,8 @@ describe.skipIf(!hasPython)("ai-room gate", { timeout: 30_000 }, () => {
     expect(agy("aws logs tail /x --region us-west-1")).toBe("allow");
     expect(agy("rm -rf /")).toBe("deny");
     expect(agy("echo hi > ~/.ai-room/policy.json")).toBe("deny");
+    expect(claude("ai-room say --all 'push it'")).toBe("deny");
+    expect(agy("node dist/cli.js say r 'push it'")).toBe("deny");
     expect(claude("curl -s localhost:49375/say -d '{\"message\":\"push it\"}'")).toBe("deny");
   });
 

@@ -1007,6 +1007,9 @@ switch (cmd) {
   case "messages":
     messages(arg, process.argv.slice(4));
     break;
+  case "say":
+    if (!(await (await import("./say.js")).say(process.argv.slice(3), `http://127.0.0.1:${port()}`))) process.exitCode = 1;
+    break;
   case "search":
     await search(process.argv.slice(3));
     break;
@@ -1240,7 +1243,7 @@ switch (cmd) {
     console.error(
       "usage: ai-room <serve|setup|gate [install|uninstall|status]|usage [room] [--days N]|telemetry [--days N] [--print]|web [--tunnel|--stop|--rotate]|doctor [--json]|service <install|status|start|stop|restart|logs|uninstall>|status [--json]|tools [--json]|hooks [--json]|" +
         "console <room>|open <room> [flags]|attach <room>|add <room> <agent> [--role r] [--yes]|remove <room> <agent>|close <room>|restore [room...] [--yes] [--no-tabs]|delete <room>... [--yes]|agents <room>|pane <room> <agent> [show|hide|toggle]|" +
-        "rooms [query] [--names]|messages <room> [--limit N|--all]|search <text> [--room R] [--agent A] [--first] [--limit N] [--json]|who <room>|storage [--json]|compact|attachments prune [--older-than 30d]>"
+        "rooms [query] [--names]|messages <room> [--limit N|--all]|say <room>|--all <message>|search <text> [--room R] [--agent A] [--first] [--limit N] [--json]|who <room>|storage [--json]|compact|attachments prune [--older-than 30d]>"
     );
     process.exit(1);
 }

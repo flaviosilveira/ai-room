@@ -5,7 +5,7 @@ import type Database from "better-sqlite3";
 import { harnessFor } from "./invite.js";
 import { readPane } from "./live.js";
 import { typeCommand, workspaceName, type AgentPane } from "./session.js";
-import { idleParticipantsWithUnread, outOfQuota, paneWakeId, reachableAgent, roomSend } from "./store.js";
+import { idleParticipantsWithUnread, outOfQuota, paneWakeId, roomLeads, roomSend } from "./store.js";
 import { codexPlan, recentContexts, type ContextSize, type PlanReading } from "./usage.js";
 
 /**
@@ -142,6 +142,8 @@ interface Row {
   statusAt: number;
   tried: number;
 }
+
+const doing = (row: Pick<Row, "detail">) => (row.detail ? ` Its last status: ${row.detail}` : "");
 
 const kilo = (tokens: number) => `${Math.round(tokens / 1000)}k`;
 
@@ -284,18 +286,36 @@ export class QuotaMonitor {
   private runOut(row: Row, until: number, own: boolean, now: number): void {
     const back = whenBack(until, now);
     const midTask = own && row.status === "working";
+    // Whoever slept with nothing open, or handed over at the warning, leaves nothing to take.
+    const open = row.status === "working" || (row.detail !== null && !row.low);
     this.db.transaction(() => {
       this.set(row, { quota_until: until, wake_error: `out of quota until ${back}` });
       if (own) this.sleep(row, midTask, now);
     })();
     if (row.until > now || now - row.lastSeen > ACTIVE_ROOM_MS) return;
-    const cover = midTask ? reachableAgent(this.db, row.room, row.agent) : null;
-    if (cover && cover !== row.agent) {
-      const doing = row.detail ? ` It was on: ${row.detail}` : "";
-      this.say(row.room, `${row.agent} ran out of quota mid-task and is back at ${back}. Take over what it had open, or say who does; check for commands it left running.${doing}`, [cover]);
+    const cover = open ? this.coverFor(row, now) : null;
+    if (cover) {
+      this.say(row.room, `${row.agent} ran out of quota and is back at ${back}. ${cover}: take over what it had open, or say who does; check for commands it left running. When ${row.agent} is back it goes on only with what nobody took.${doing(row)}`, [cover]);
       return;
     }
     this.say(row.room, `${row.agent} is out of quota until ${back}. It sleeps until then, and its pull requests go to another agent.`, ["human"]);
+  }
+
+  /** Who takes this agent's work: another harness first, since the same one shares its plan, then the lead. */
+  private coverFor(row: Row, now: number): string | null {
+    const others = this.db
+      .prepare(
+        `SELECT agent, harness, quota_low as low FROM participants
+         WHERE room = ? AND active = 1 AND agent NOT IN (?, 'github', 'human', 'ai-room') AND quota_until <= ?
+           AND (status = 'working' OR (wake_kind IS NOT NULL AND wake_id IS NOT NULL))
+         ORDER BY last_seen_at DESC`
+      )
+      .all(row.room, row.agent, now) as Pick<Row, "agent" | "harness" | "low">[];
+    const harness = row.harness ?? harnessFor(row.agent);
+    const leads = roomLeads(this.db, row.room);
+    const rank = (other: (typeof others)[number]) =>
+      (other.low ? 4 : 0) + ((other.harness ?? harnessFor(other.agent)) === harness ? 2 : 0) + (leads.has(other.agent) ? 0 : 1);
+    return others.sort((a, b) => rank(a) - rank(b))[0]?.agent ?? null;
   }
 
   /**
@@ -339,8 +359,8 @@ export class QuotaMonitor {
   }
 
   private warnLow(row: Row, plan: string | null, reading: QuotaReading, now: number): void {
-    const measured = this.readings(plan).map((bucket) => bucket.left);
-    const left = measured.length ? Math.min(...measured) : reading.left;
+    const lowest = this.readings(plan).sort((a, b) => a.left - b.left)[0];
+    const left = lowest?.left ?? reading.left;
     if (left === undefined || left > LOW_PERCENT) {
       // A warning that scrolled away says nothing; only a real reading clears it.
       if (left !== undefined && row.low) this.set(row, { quota_low: 0 });
@@ -348,7 +368,17 @@ export class QuotaMonitor {
     }
     if (row.low || now - row.lastSeen > ACTIVE_ROOM_MS) return;
     this.set(row, { quota_low: 1 });
-    this.say(row.room, `${row.agent} has less than ${Math.max(1, Math.ceil(left))}% of its quota left. Give long work to another agent.`, ["human"]);
+    const back = lowest ? `, until ${whenBack(lowest.resetAt, now)}` : "";
+    const warning = `${row.agent} has less than ${Math.max(1, Math.ceil(left))}% of its quota left${back}, and may stop at any moment.`;
+    const cover = this.coverFor(row, now);
+    if (!cover) {
+      this.say(row.room, `${warning} Nobody else here can take its work.`, ["human"]);
+      return;
+    }
+    // Asleep, it is not woken to spend what is left on a handover; its status says what it had.
+    const busy = row.status === "working";
+    const handover = busy ? ` ${row.agent}: commit what you have and write here what is open, where it is and what is left.` : "";
+    this.say(row.room, `${warning} ${cover}: hand over its open work now, to you or another agent, say who took what, and give it nothing long.${handover}${doing(row)}`, busy ? [cover, row.agent] : [cover]);
   }
 
   /**

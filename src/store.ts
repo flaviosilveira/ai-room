@@ -1087,8 +1087,11 @@ const CLOSED = /\[CLOSED #(\d+)\]/g;
 /** A question nobody answered in a day is stale; if it still matters, the lead asks again. */
 const QUESTION_TTL_MS = 24 * 3_600_000;
 
-/** The console's own note about a gate request, which answers no question. */
-const NOTICE = /^(Approved|Denied) #\d+/;
+/** Ends what the human sent to every open room at once. */
+export const ALL_ROOMS = "[ALL ROOMS]";
+
+/** The console's own note about a gate request, or a word to every room: neither answers a question. */
+const NOTICE = /^(Approved|Denied) #\d+|\[ALL ROOMS\]\s*$/;
 
 const numbers = (text: string, pattern: RegExp) => [...text.matchAll(pattern)].map((match) => Number(match[1]));
 

@@ -104,7 +104,7 @@ describe("the quota monitor", () => {
     await monitor.check();
     expect(said()).toHaveLength(1);
     expect(said()[0].to).toEqual(["claude"]);
-    expect(said()[0].content).toContain("It was on: pnpm test on #4623");
+    expect(said()[0].content).toContain("Its last status: pnpm test on #4623");
     expect(who("agy").status).toBe("idle");
     expect(who("agy").wake).toEqual({ kind: "tmux-pane", id: workspaceName("r") });
     expect(quotaNote(db, "r", ["agy", "claude"])).toHaveProperty("agy");
@@ -181,11 +181,48 @@ describe("the quota monitor", () => {
   });
 
   it("warns once when a plan is nearly spent", async () => {
+    roomIdle(db, { room: "r", agent: "agy", wake: { kind: "tmux-pane", id: workspaceName("r") } });
     buckets = [{ plan: "agy:gemini", left: 7.2, resetAt: now + HOUR }];
     screens["r/agy"] = agyPane("● ok");
     await monitor.check();
     await monitor.check();
-    expect(said().map((m) => [m.to, m.content])).toEqual([[["human"], "agy has less than 8% of its quota left. Give long work to another agent."]]);
+    expect(said()).toHaveLength(1);
+    expect(said()[0].to).toEqual(["claude"]);
+    expect(said()[0].content).toMatch(/^agy has less than 8% of its quota left, until .+ claude: hand over its open work now/);
+  });
+
+  it("asks a busy agent for its handover, and leaves nothing to repeat when the plan ends", async () => {
+    buckets = [{ plan: "agy:gemini", left: 7, resetAt: now + HOUR }];
+    working("agy", "fixing #12");
+    screens["r/agy"] = agyPane("● ok");
+    await monitor.check();
+    expect(said()[0].to).toEqual(["claude", "agy"]);
+    expect(said()[0].content).toContain("agy: commit what you have");
+    expect(said()[0].content).toContain("Its last status: fixing #12");
+    roomIdle(db, { room: "r", agent: "agy", wake: { kind: "tmux-pane", id: workspaceName("r") } });
+    buckets = [];
+    now += 11 * 60_000;
+    screens["r/agy"] = agyOut();
+    await monitor.check();
+    expect(said().at(-1)!.to).toEqual(["human"]);
+  });
+
+  it("prefers someone on another plan to a second instance of the same agent", async () => {
+    roomIdle(db, { room: "r", agent: "agy", wake: { kind: "tmux-pane", id: workspaceName("r") } });
+    roomJoin(db, { room: "r", agent: "agy-2", role: "lead" });
+    roomIdle(db, { room: "r", agent: "agy-2", wake: { kind: "tmux-pane", id: workspaceName("r") } });
+    buckets = [{ plan: "agy:gemini", left: 7, resetAt: now + HOUR }];
+    screens["r/agy"] = agyPane("● ok");
+    await monitor.check();
+    expect(said()[0].to).toEqual(["claude"]);
+  });
+
+  it("tells the human when nobody else can take the work", async () => {
+    db.prepare("DELETE FROM participants WHERE agent = 'claude'").run();
+    buckets = [{ plan: "agy:gemini", left: 7, resetAt: now + HOUR }];
+    screens["r/agy"] = agyPane("● ok");
+    await monitor.check();
+    expect(said()[0].to).toEqual(["human"]);
   });
 
   describe("a large context", () => {

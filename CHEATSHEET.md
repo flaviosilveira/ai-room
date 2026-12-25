@@ -378,6 +378,24 @@ tunnelled; the agents' MCP port has no login.
 
 ---
 
+### Speak to a room from any terminal
+
+| Command | Does |
+|---|---|
+| `ai-room say <room> "message"` | Writes in the room as you |
+| `ai-room say --all "message"` | Writes in every open room; it answers no question and approves no plan |
+
+Both show the text and the rooms, and ask before sending. Agents cannot run
+them. Each room's lead is woken; start with `@all` to call every agent, at the
+cost of a turn of each.
+
+### When an agent's plan runs out
+
+At 10% left, ai-room tells the room and names who takes the agent's open work:
+someone on another plan first, then the lead. If the plan ends without that
+warning, it asks for the handover then. An agent out of quota sleeps until its
+reset, and is woken when it is back.
+
 ## 7. Agent tools
 
 | Tool | Automatic? | How to use |

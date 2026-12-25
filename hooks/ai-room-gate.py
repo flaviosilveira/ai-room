@@ -63,6 +63,8 @@ SLEEP = re.compile(r"\bsleep\s+(\d+(?:\.\d+)?)([smhd]?)(?!\w)")
 # Loops that only wait, and commands that follow something until it ends.
 WAITS_ON = re.compile(r"\b(?:while|until)\b(?!\s+(?:IFS=\S*\s+)?read\b).*?\bsleep\s+[\d$]|\btail\b[^|;&\n]*\s(?:-[a-zA-Z0-9]*[fF]\b|--follow)|\bgh\s+run\s+watch\b|\bgh\s+pr\s+checks\b[^|;&\n]*--watch\b", re.S)
 MAX_SLEEP_SECONDS = 60
+# It speaks as the human; quotes and a path to the binary do not hide it.
+SPEAKS_AS_HUMAN = re.compile(r"\bai-room[\"']?\s+[\"']?say\b|\bcli\.(?:js|ts)[\"']?\s+[\"']?say\b")
 ROOM_TOOL = re.compile(r"(^mcp:ai-room/|(^|_)room_[a-z_]+$)")
 SCRATCH = [os.path.join(HOME, ".gemini", "antigravity-cli", "brain"), "/tmp", "/private/tmp"]
 
@@ -550,6 +552,8 @@ def decide(harness, payload, room, agent):
     # Reads stay free: agents open the room's attachments under ~/.ai-room.
     if (command is not None or EDIT_TOOL.search(tool)) and protected(subject):
         return "deny", "it changes ai-room's own state or an agent's settings"
+    if command is not None and SPEAKS_AS_HUMAN.search(command):
+        return "deny", "`ai-room say` writes as the human, and only they run it: use room_send"
     verdict = classify(command, policy) if command is not None else None
     if verdict == "deny":
         return "deny", "on the deny list"
