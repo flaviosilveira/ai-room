@@ -16,6 +16,7 @@ import {
   killWorkspace,
   listTaggedPanes,
   mux,
+  keepHumanPane,
   paneMenuCommand,
   openInEditorPane,
   paneStates,
@@ -526,7 +527,7 @@ describe.skipIf(!tmux)("tmux workspace lifecycle (real tmux)", () => {
     ensureWorkspace(tmux!, session, process.cwd(), [pane("claude"), pane("monitor")]);
     const command = paneMenuCommand(session, paneStates(tmux!, session), "'/x/node' '/x/cli.js'");
     expect(command).toContain('"[x] claude"');
-    expect(command).toContain('"[x] human (monitor)"');
+    expect(command).not.toContain("human");
     // Parsed by tmux itself: a syntax error surfaces here, not at the keypress.
     const file = path.join(os.tmpdir(), `airoom-menu-${process.pid}.tmux`);
     fs.writeFileSync(file, `if-shell -F 0 { ${command} }\n`);
@@ -535,6 +536,16 @@ describe.skipIf(!tmux)("tmux workspace lifecycle (real tmux)", () => {
     } finally {
       fs.rmSync(file, { force: true });
     }
+  });
+
+  it("keeps the human's pane when its process ends, and refuses to hide it", async () => {
+    ensureWorkspace(tmux!, session, process.cwd(), [pane("claude"), { title: "monitor", command: ["sleep", "1"] }]);
+    const human = paneStates(tmux!, session).find((p) => p.agent === "monitor")!.paneId;
+    keepHumanPane(tmux!, human, "true");
+    expect(setPaneVisible(tmux!, session, "monitor", "hide").ok).toBe(false);
+    await new Promise((resolve) => setTimeout(resolve, 1500));
+    expect(workspacePanes(tmux!, session).sort()).toEqual(["claude", "monitor"]);
+    expect(mux(tmux!, ["show-hooks", "-p", "-t", human]).out).toContain(`_pane-died ${human}`);
   });
 
   it("keeps an argument ending in a semicolon intact", () => {

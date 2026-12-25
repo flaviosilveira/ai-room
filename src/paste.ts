@@ -107,7 +107,7 @@ export const ALT_V = "\u001bv";
 
 /**
  * Ctrl+D ends readline, and the console's pane with it. It is one missed prefix
- * away from tmux's detach, so it never gets there; /quit closes the console.
+ * away from tmux's detach, so it never gets there.
  */
 export const CTRL_D = "\u0004";
 

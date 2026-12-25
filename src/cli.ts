@@ -698,7 +698,7 @@ const PANE_MODES = new Set(["show", "hide", "toggle"]);
 function pane(session: string, agent: string, mode = "toggle"): void {
   const tmux = detectMultiplexer("tmux");
   if (!session || !agent || !PANE_MODES.has(mode) || !tmux) {
-    console.error("usage: ai-room pane <room> <agent|monitor|files> [show|hide|toggle]");
+    console.error("usage: ai-room pane <room> <agent|files> [show|hide|toggle]");
     process.exit(1);
   }
   const result = setPaneVisible(tmux, session, agent, mode as "show" | "hide" | "toggle");
@@ -1044,6 +1044,18 @@ switch (cmd) {
   case "pane":
     pane(arg ? workspaceName(arg) : "", process.argv[4], process.argv[5]);
     break;
+  case "_pane-died": {
+    const tmux = detectMultiplexer("tmux");
+    if (!tmux || !arg) break;
+    const last = mux(tmux, ["capture-pane", "-p", "-t", arg]).out.split("\n").filter((line) => line.trim()).slice(-15).join("\n");
+    const log = path.join(os.homedir(), ".ai-room", "logs", "console.log");
+    fs.mkdirSync(path.dirname(log), { recursive: true });
+    fs.appendFileSync(log, `${new Date().toISOString()} ${arg} ended: status=${process.argv[4] || "-"} signal=${process.argv[5] || "-"}\n${last}\n\n`, { mode: 0o600 });
+    // A console that dies on start would otherwise restart without a break.
+    await new Promise((resolve) => setTimeout(resolve, 1000));
+    mux(tmux, ["respawn-pane", "-t", arg]);
+    break;
+  }
   case "_pane":
     pane(arg, process.argv[4], process.argv[5]);
     break;

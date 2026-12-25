@@ -298,6 +298,18 @@ export function showQuestionRow(
   ]);
 }
 
+/**
+ * The room is run from the human's pane, so tmux keeps it when its process
+ * ends, whatever ended it, and `_pane-died` starts it again.
+ */
+export function keepHumanPane(driver: MultiplexerDriver, paneId: string, self = selfCommand()): void {
+  if (mux(driver, ["display-message", "-p", "-t", paneId, `#{${PANE_TAG}}`]).out.trim() !== "monitor") return;
+  mux(driver, [
+    "set-option", "-p", "-t", paneId, "remain-on-exit", "on", ";",
+    "set-hook", "-p", "-t", paneId, "pane-died", `run-shell -b -t ${paneId} "${self} _pane-died ${paneId} '#{pane_dead_status}' '#{pane_dead_signal}'"`,
+  ]);
+}
+
 /** The questions modal, over whatever the human is looking at. */
 export function openAskPopup(driver: MultiplexerDriver, session: string, client?: string, self = selfCommand()): boolean {
   // With the room open in several tabs, the popup goes where the human last typed.
@@ -737,6 +749,8 @@ export function ensureWorkspace(
   if (batch.length) {
     const result = mux(driver, batch.flatMap((command, i) => (i ? [";", ...command] : command)), cwd);
     if (!result.ok) throw new Error(`tmux failed to build the workspace: ${result.error}`);
+    const human = listTaggedPanes(driver, session).find((pane) => pane.agent === "monitor");
+    if (human) keepHumanPane(driver, human.paneId);
   }
   // Mouse mode is opt-in: turning it on takes selection away from the
   // terminal. Applied on reattach too, so a default reaches old workspaces.
@@ -799,6 +813,7 @@ export function setPaneVisible(
   agent: string,
   mode: "show" | "hide" | "toggle"
 ): { ok: boolean; hidden?: boolean; error?: string } {
+  if (agent === "monitor" && mode !== "show") return { ok: false, error: "the human's pane is always open" };
   const states = paneStates(driver, session);
   const pane = states.find((state) => state.agent === agent);
   if (!pane) return { ok: false, error: `no pane "${agent}" in ${session}` };
@@ -860,10 +875,10 @@ export function paneMenuCommand(session: string, states: PaneState[], self = sel
     const name = state.agent === "monitor" ? "human (monitor)" : state.agent === "files" ? "files" : state.agent;
     return `${state.hidden ? "[ ]" : "[x]"} ${name}`.replace(/#/g, "##");
   };
-  const entries = states.flatMap((state, i) => [
+  const entries = states.filter((state) => state.agent !== "monitor" || state.hidden).flatMap((state, i) => [
     label(state),
     i < 9 ? `${i + 1}` : "",
-    `run-shell -b "${tmuxQuoted(`${self} _pane ${shellQuote(session)} ${shellQuote(state.agent)} toggle`)}"`,
+    `run-shell -b "${tmuxQuoted(`${self} _pane ${shellQuote(session)} ${shellQuote(state.agent)} ${state.hidden ? "show" : "hide"}`)}"`,
   ]);
   return ["display-menu", ...["-T", "#[align=centre] panes (show/hide) ", ...entries].map(tmuxArg)].join(" ");
 }

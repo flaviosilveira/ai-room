@@ -61,13 +61,13 @@ top of it, every prefix key also answers with Ctrl held (`Ctrl-b Ctrl-t` is
 | --- | --- |
 | `F12` | Leaves the workspace (detach); agents and room keep running |
 | `Ctrl-b d` · `Ctrl-b q` | Same detach |
-| `Ctrl-b m` | Pane menu: show or hide each agent, the human (monitor) and files |
+| `Ctrl-b m` | Pane menu: show or hide each agent and files. The human's pane is always open |
 | `Ctrl-b t` | Goes to the files tab, and back |
 | `Ctrl-b M` | Mouse off/on |
 | `Ctrl-b x` · `Ctrl-b X` | Closes the room (asks first); history and charter stay |
 
 Hiding a pane never stops it: the process, the agent's session and its wake
-keep going. Outside tmux, `ai-room pane <room> <agent|monitor|files> [show|hide|toggle]`
+keep going. Outside tmux, `ai-room pane <room> <agent|files> [show|hide|toggle]`
 does the same. Closing the terminal window is only a detach: `ai-room attach <room>`
 comes back.
 
@@ -158,7 +158,6 @@ after `/` completes them:
 | `/detach` | Detaches the workspace; agents and room keep running |
 | `/reload` | Restarts the console with the ai-room now on disk |
 | `/close yes` | Stops the room's panes and sessions; history and charter stay |
-| `/quit` | Leaves the console; the agents keep running |
 
 A paste is one thing. The console turns on bracketed paste (`DECSET 2004`), so
 the terminal marks where a paste starts and ends; a filter takes that block out
@@ -795,8 +794,8 @@ found through `PATH` — but Linux has not been exercised.
   harnesses use a different hook I/O shape and would need their own script.
 - `--role` only applies to agents named in `--invite`; roles for agents you start
   yourself must be set through `room_set_charter`.
-- The monitor pane exits if the server goes down. Agents are unaffected and the
-  pane can be restarted with `ai-room console <room>`.
+- The human's pane is always open: if its process ends for any reason, tmux
+  starts it again and `~/.ai-room/logs/console.log` says how it ended.
 - Restarting the server mid-wait is safe: a broken wait consumes nothing, so
   messages sent during the gap are still delivered afterwards.
 

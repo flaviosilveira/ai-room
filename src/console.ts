@@ -21,6 +21,7 @@ import {
   paneStates,
   reloadTmuxConfig,
   STATUS_TAG,
+  keepHumanPane,
   openAskPopup,
   showQuestionRow,
   KB_TAG,
@@ -205,7 +206,7 @@ ${C.bold}Commands${C.reset}
   ${C.bold}/all${C.reset}               with a lead, toggle between only the lead and every agent
   ${C.bold}/who${C.reset}               participants: idle/working/wait(live) and unread
   ${C.bold}/panes${C.reset}             workspace panes and which are visible (files is tab 1: Ctrl-b t)
-  ${C.bold}/hide <pane>${C.reset}       hide a pane (agent, monitor or files) without stopping it
+  ${C.bold}/hide <pane>${C.reset}       hide a pane (an agent or files) without stopping it
   ${C.bold}/show <pane>${C.reset}       show a hidden pane again
   ${C.bold}/remove <agent>${C.reset}    take an agent out (e.g. it hit its limit); the rest keep working
   ${C.bold}/add <agent> [role]${C.reset} bring an agent in, new or back
@@ -228,7 +229,6 @@ ${C.bold}Commands${C.reset}
   ${C.bold}/clear${C.reset}             clear the screen (the room's history and the draft stay)
   ${C.bold}/reload${C.reset}            restart this console with the ai-room now on disk
   ${C.bold}/help${C.reset}              this help
-  ${C.bold}/quit${C.reset}              leave the console (agents keep running)
 
 Any other line goes to the room as your message. With a lead, it wakes the lead
 alone; start it with @codex (or @codex @agy) for someone else, @all for everyone.
@@ -241,7 +241,7 @@ alone; start it with @codex (or @codex @agy) for someone else, @all for everyone
  */
 export const CONSOLE_COMMANDS = [
   "attach", "agents", "all", "who", "panes", "hide", "show", "remove", "add", "fresh", "approve", "allow", "deny", "mandate", "prompt", "skills", "reload",
-  "detach", "close", "paste", "file", "open", "clear", "usage", "kb", "help", "quit",
+  "detach", "close", "paste", "file", "open", "clear", "usage", "kb", "help",
 ];
 
 /**
@@ -595,7 +595,10 @@ export async function runConsole(
   // Inside the workspace the status lives on this pane's border instead of the
   // chat; the running tmux reloads the config that knows how to show it.
   const statusPane = process.env.TMUX_PANE && driver?.name === "tmux" && insideWorkspaceServer() ? process.env.TMUX_PANE : null;
-  if (statusPane) reloadTmuxConfig(driver!);
+  if (statusPane) {
+    reloadTmuxConfig(driver!);
+    keepHumanPane(driver!, statusPane);
+  }
 
   // A console runs the code it started with; an upgrade on disk never reaches
   // it. It notices, says so once, and /reload restarts it in the same pane.
@@ -636,7 +639,7 @@ export async function runConsole(
     completer: (line: string) => completeSlash(line, skills),
   });
   backspaceWidth = () => composer.backspaceWidth(rl.line.slice(0, rl.cursor));
-  // Ctrl+C clears the line as in a shell; closing the console is /quit.
+  // Ctrl+C clears the line as in a shell; this pane is always open.
   rl.on("SIGINT", () => {
     rl.write(null, { ctrl: true, name: "e" });
     rl.write(null, { ctrl: true, name: "u" });
@@ -1351,6 +1354,10 @@ export async function runConsole(
           break;
         case "quit":
         case "exit":
+          if (statusPane) {
+            emit(rl, `${C.dim}this pane is always open. /detach leaves the workspace, /close yes ends the room.${C.reset}`);
+            break;
+          }
           rl.close();
           return;
         default: {
