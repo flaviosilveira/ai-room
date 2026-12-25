@@ -106,6 +106,12 @@ export const CTRL_V = "\u0016";
 export const ALT_V = "\u001bv";
 
 /**
+ * Ctrl+D ends readline, and the console's pane with it. It is one missed prefix
+ * away from tmux's detach, so it never gets there; /quit closes the console.
+ */
+export const CTRL_D = "\u0004";
+
+/**
  * The stream readline reads from. Pastes never reach it: they are announced on
  * the returned stream as "paste" events, so one paste stays one thing instead
  * of becoming one message per line.
@@ -119,7 +125,7 @@ export function createPasteStream(options: { backspaceWidth?: () => number } = {
   return new Transform({
     transform(chunk, _encoding, done) {
       let { forward, pastes } = filter.feed(chunk.toString("utf8"));
-      forward = forward.split(ALT_V).join(CTRL_V);
+      forward = forward.split(ALT_V).join(CTRL_V).split(CTRL_D).join("");
       // A token in the line (a paste, an image) goes away whole on one
       // Backspace, the way Claude Code and Codex treat theirs.
       if ((forward === "\x7f" || forward === "\b") && options.backspaceWidth) {

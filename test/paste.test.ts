@@ -183,3 +183,19 @@ describe.skipIf(!tmux)("workspace mouse settings against real tmux", () => {
     expect(bindings).toMatch(/MouseDragEnd1Pane.*copy-pipe-and-cancel/);
   });
 });
+
+describe("Ctrl+D", () => {
+  it("does not end the console", async () => {
+    const stream = createPasteStream();
+    const seen: string[] = [];
+    const rl = readline.createInterface({ input: stream, output: new PassThrough(), terminal: true });
+    let closed = false;
+    rl.on("close", () => (closed = true));
+    rl.on("line", (line) => seen.push(line));
+    stream.write("\u0004");
+    stream.write("oi\u0004\r");
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect([closed, seen]).toEqual([false, ["oi"]]);
+    rl.close();
+  });
+});
