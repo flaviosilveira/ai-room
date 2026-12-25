@@ -260,7 +260,7 @@ describe("merging under a mandate", () => {
   it("covers nothing else", () => {
     for (const action of [
       "gh pr merge 13 --repo o/r --squash", "gh pr merge 12 --repo o/other --squash", "gh pr merge 12 --squash",
-      `${merge} && git push origin main`, `${merge} --body "$(cat x)"`, `${merge}\ngit push origin main`, "git push origin main", "db-rw x < y.sql",
+      `${merge} && git push origin main`, `${merge} --body "$(cat x)"`, `${merge}\ngit push origin main`, "git push origin main", "psql x < y.sql",
     ]) expect([action, answer("typed", action)]).toEqual([action, "pending"]);
   });
 });

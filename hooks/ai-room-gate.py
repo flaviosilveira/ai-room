@@ -249,7 +249,7 @@ def parts(command):
             current.append(token)
     result.append(current)
     commands = [unwrap(p) for p in result if p]
-    # `db-rw --help` runs nothing.
+    # `psql --help` runs nothing.
     return [" ".join(c) for c in commands if c[1:] not in (["--help"], ["--version"])]
 
 
@@ -383,7 +383,7 @@ INPUT_FILE = re.compile(r"(?<![<0-9])<\s*([^\s<>|;&()]+)")
 
 
 def input_shown(command, cwd):
-    """`db-rw x < change.sql`: the human approves what the file says, not its name."""
+    """`psql x < change.sql`: the human approves what the file says, not its name."""
     if not command:
         return ""
     shown = []
