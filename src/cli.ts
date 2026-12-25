@@ -756,7 +756,7 @@ function copyToClipboard(text: string): void {
 }
 
 /** A long question would scroll its start out of the popup, so it opens in less from the top. */
-function showQuestion(text: string): void {
+async function showQuestion(text: string, pasteStream: Transform | null, closed: AbortSignal): Promise<void> {
   const rows = process.stdout.rows ?? 24;
   const cols = process.stdout.columns ?? 80;
   const height = text.split("\n").reduce((sum, line) => sum + Math.max(1, Math.ceil(line.length / cols)), 0);
@@ -764,7 +764,18 @@ function showQuestion(text: string): void {
     console.log(text);
     return;
   }
-  spawnSync("less", ["-RXK", "-Psarrows scroll, q to answer"], { input: text, stdio: ["pipe", "inherit", "inherit"] });
+  // less reads the keys itself; both reading the terminal would split them.
+  if (pasteStream) process.stdin.unpipe(pasteStream);
+  process.stdin.pause();
+  const less = spawn("less", ["-RXK", "-Psarrows scroll, q to answer"], { stdio: ["pipe", "inherit", "inherit"], signal: closed });
+  less.on("error", () => undefined);
+  less.stdin.on("error", () => undefined);
+  less.stdin.end(text);
+  await new Promise((resolve) => less.once("close", resolve));
+  if (pasteStream) {
+    process.stdin.setRawMode?.(true);
+    process.stdin.pipe(pasteStream);
+  }
 }
 
 async function restore(args: string[]): Promise<void> {
@@ -830,11 +841,17 @@ async function askQuestions(session: string): Promise<void> {
   const rl: readline.Interface = readline.createInterface({ input: pasteStream ?? process.stdin, output: process.stdout, terminal: true });
   draftAttachments(rl, composer, pasteStream, { baseUrl: base, room, warn: (text) => console.log(`\n${text}`) });
   rl.on("SIGINT", () => process.exit(0));
+  const openNow = async () => {
+    const { questions = [] } = (await (await fetch(`${base}/questions?room=${encodeURIComponent(room)}`)).json()) as {
+      questions?: { n: number; messageId: number; agent: string; text: string; context?: string[] }[];
+    };
+    return questions;
+  };
+  let watch: NodeJS.Timeout | undefined;
   try {
     for (;;) {
-      const { questions = [] } = (await (await fetch(`${base}/questions?room=${encodeURIComponent(room)}`)).json()) as {
-        questions?: { n: number; agent: string; text: string; context?: string[] }[];
-      };
+      clearInterval(watch);
+      const questions = await openNow();
       const next = questions.find((q) => !later.has(q.n));
       if (!next) {
         if (!later.size) {
@@ -855,9 +872,21 @@ async function askQuestions(session: string): Promise<void> {
         ...(files.length ? [`OPEN  ${listed(files.map((file) => path.relative(process.cwd(), file) || file))}  · /open N`] : []),
         "Enter = later",
       ].join("\n");
-      showQuestion(`${shown}\n${actions}\n`);
+      // Closed without the human, the question leaves the screen, unless an answer is being typed.
+      const closed = new AbortController();
+      watch = setInterval(() => {
+        openNow()
+          .then((open) => {
+            if (!rl.line && !open.some((q) => q.messageId === next.messageId)) closed.abort();
+          })
+          .catch(() => undefined);
+      }, 5000);
+      await showQuestion(`${shown}\n${actions}\n`, pasteStream, closed.signal);
       const prompt = `#${next.n} > `;
-      let answer = composer.takeAll((await rl.question(prompt)).trim());
+      const ask = (text: string) => rl.question(text, { signal: closed.signal }).catch(() => null);
+      const first = await ask(prompt);
+      if (first === null) continue;
+      let answer = composer.takeAll(first.trim());
       for (;;) {
         const [command, ...args] = answer.attachmentIds.length ? [] : answer.message.split(/\s+/);
         let note = "";
@@ -881,8 +910,12 @@ async function askQuestions(session: string): Promise<void> {
             break;
           }
         } else break;
-        answer = composer.takeAll((await rl.question(`${note}${prompt}`)).trim());
+        const again = await ask(`${note}${prompt}`);
+        if (again === null) break;
+        answer = composer.takeAll(again.trim());
       }
+      clearInterval(watch);
+      if (closed.signal.aborted) continue;
       if (!answer.message && !answer.attachmentIds.length) {
         later.add(next.n);
         continue;

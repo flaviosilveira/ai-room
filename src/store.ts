@@ -1087,8 +1087,10 @@ const NEEDS_OK = "[NEEDS YOUR OK]";
 const OLD_NEEDS_OK = "[WAITS]";
 /** "If no answer, I wait": the asker said it will not go ahead alone. */
 const WAITS_FOR_ANSWER = new RegExp(`${GOES_AHEAD.source}[^.?!\\n]*\\b(?:wait|hold|stop|espero|esperamos|aguardo|aguardamos|paro|paramos)\\b`, "i");
+/** The words the charter asks for win over a "wait" after them: the recommendation itself may be to wait for someone. */
+const GOES_WITH_IT = /\bif no answer,? i(?:['’]ll| will)? go with it\b/i;
 const onlyHuman = (text: string) =>
-  text.includes(PLAN) || text.includes(NEEDS_OK) || text.includes(OLD_NEEDS_OK) || WAITS_FOR_ANSWER.test(text);
+  text.includes(PLAN) || text.includes(NEEDS_OK) || text.includes(OLD_NEEDS_OK) || (WAITS_FOR_ANSWER.test(text) && !GOES_WITH_IT.test(text));
 const ANSWER_WINDOW_MS = 15 * 60_000;
 /** Local hours when the human sleeps and nothing is gained by waiting. */
 const NIGHT = { from: 0, to: 8 };

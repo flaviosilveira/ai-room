@@ -113,6 +113,16 @@ describe("a question the lead can go ahead on", () => {
     db.close();
   });
 
+  it("goes ahead when the recommendation is itself to wait for someone", () => {
+    const db = setup(at(14));
+    roomSend(db, { room: "r", agent: "claude", message: "[FOR YOU #6] Mando DM ao revisor? If no answer, I go with it: espero ele ver a thread.", to: ["human"] });
+    roomSend(db, { room: "r", agent: "claude", message: "[FOR YOU #7] Mando DM? [NEEDS YOUR OK] If no answer, I go with it: espero.", to: ["human"] });
+    db.prepare("UPDATE messages SET created_at = ?").run(at(14));
+    expireQuestions(db, at(14, 15));
+    expect(openQuestions(db, "r", at(14, 16)).map((q) => q.n)).toEqual([2, 4, 5, 7]);
+    db.close();
+  });
+
   it("reminds once about the ones only the human can answer", () => {
     const db = setup(at(14));
     expireQuestions(db, at(14, 15));

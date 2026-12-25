@@ -818,7 +818,7 @@ MIT
 
 A lead's `[FOR YOU #n]` question says what happens without an answer, or `room_send` refuses it, as it refuses one without a question mark:
 
-- "If no answer, I go with it.": for a step that can be undone. After 15 minutes the lead goes ahead with its recommendation. From midnight to 8am (this machine's time) it goes ahead at once, unless you wrote in the room in the last 15 minutes.
+- "If no answer, I go with it.": for a step that can be undone. After 15 minutes the lead goes ahead with its recommendation. These words count even when the recommendation is to wait for someone ("...: I wait for the next review"). A question that closes takes its window with it, unless you are typing. From midnight to 8am (this machine's time) it goes ahead at once, unless you wrote in the room in the last 15 minutes.
 - `[NEEDS YOUR OK]`: for what cannot be undone, and only in the question itself. It waits for you; on macOS a notification reminds you once, after 15 minutes.
 - `[PLAN]`: the plan. It waits for you, and a plain yes turns the mandate on.
 
