@@ -3,6 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import type { IfNoAnswer } from "./store.js";
 import readline from "node:readline";
 import { spawnSync } from "node:child_process";
 import {
@@ -212,7 +213,7 @@ ${C.bold}Commands${C.reset}
   ${C.bold}/approve${C.reset}           apply the lead's proposed change to the team and launch who joins
   ${C.bold}/allow [n…|all]${C.reset}    list what agents were stopped from doing; allow those requests once
   ${C.bold}/deny <n…|all>${C.reset}     refuse them
-  ${C.bold}/mandate [off]${C.reset}      the room goes to the end and merges its own PRs, asking only for other production changes, secrets and pushes to main; a yes to a [PLAN] turns it on too
+  ${C.bold}/mandate [off]${C.reset}      the room goes to the end and merges its own PRs, asking only for other production changes, secrets and pushes to main; a yes to the plan turns it on too
   ${C.bold}/prompt${C.reset}            a menu of good ways to ask: find a plan's problems, compare options, get what matters from a text…
   ${C.bold}/skills [filter]${C.reset}    project, user and plugin skills (Tab completes after /)
   ${C.bold}/<skill> @agent text${C.reset}  ask an agent to run a skill (no @: ask the room)
@@ -463,6 +464,14 @@ export function mentionedFiles(text: string, cwd: string, home = os.homedir()): 
 }
 
 const CONFIRMATIONS = new Set(["sim", "yes", "y", "s", "--confirm", "confirmar"]);
+
+/** What the room does with a question the human leaves alone. */
+export function withoutYou({ ifNoAnswer, goesAt }: { ifNoAnswer?: IfNoAnswer | null; goesAt?: number }): string {
+  if (ifNoAnswer === "go" && goesAt) {
+    return `goes ahead at ${new Date(goesAt).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" })}`;
+  }
+  return ifNoAnswer === "plan" ? "the plan, waits for your yes" : "waits for your ok";
+}
 
 /** /allow and /deny, shared by the console and the questions popup. */
 export async function answerApprovals(room: string, cmd: "allow" | "deny", args: string[]): Promise<{ text: string; decided: number[] }> {
@@ -892,7 +901,7 @@ export async function runConsole(
       try {
         const response = await fetch(`${options.baseUrl}/questions?room=${encodeURIComponent(room)}`);
         const { questions = [], knowledge = null, mandate = false } = (await response.json()) as {
-          questions?: { n: number; messageId: number; text: string }[];
+          questions?: { n: number; messageId: number; text: string; ifNoAnswer?: IfNoAnswer | null; goesAt?: number }[];
           knowledge?: string | null;
           mandate?: boolean;
         };
@@ -906,7 +915,7 @@ export async function runConsole(
         }
         const first = questions[0];
         const row = first
-          ? `${questions.length > 1 ? `(${questions.length} open) ` : ""}#${first.n} ${first.text.replace(/\[FOR YOU #\d+\]\s*/, "").split("\n")[0].slice(0, 140)}`
+          ? `${questions.length > 1 ? `(${questions.length} open) ` : ""}#${first.n} (${withoutYou(first)}) ${first.text.replace(/\[FOR YOU #\d+\]\s*/, "").split("\n")[0].slice(0, 140)}`
           : "";
         if (row !== questionRow) {
           questionRow = row;

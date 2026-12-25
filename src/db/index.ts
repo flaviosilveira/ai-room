@@ -178,6 +178,7 @@ function migrate(db: Database.Database): void {
   ensureColumn(db, "messages", "origin", "TEXT NOT NULL DEFAULT 'agent'");
   // JSON array of addressees; NULL is the whole room.
   ensureColumn(db, "messages", "recipients", "TEXT");
+  ensureColumn(db, "messages", "if_no_answer", "TEXT");
   // Watches an agent did not ask for (a PR link it posted), when the head last
   // moved, and the stall nudges sent on that head.
   ensureColumn(db, "pr_watches", "auto", "INTEGER NOT NULL DEFAULT 0");

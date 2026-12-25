@@ -19,6 +19,8 @@ import {
   roomLeave,
   roomListen,
   roomList,
+  IF_NO_ANSWER,
+  questionNote,
   questionProblem,
   unquoted,
   roomSend,
@@ -96,19 +98,29 @@ export function createAiRoomServer(
             'Who the message is for, e.g. ["claude-2"] or ["human"]. Only they are woken; everyone else still reads it when next awake. ' +
               "Leave it out for what the whole room should weigh in on now: findings, decisions, a plan to check."
           ),
+        ifNoAnswer: z
+          .enum(IF_NO_ANSWER)
+          .optional()
+          .describe(
+            "Required on a [FOR YOU #n] question to the human, and only there: what you do if they do not answer. " +
+              '"go": the step can be undone; after 15 minutes you are woken to go ahead with your recommendation. ' +
+              '"wait": it cannot be undone (production, money, data, a message to someone outside); it waits for them. ' +
+              '"plan": it is the plan; it waits, and a plain yes turns the mandate on.'
+          ),
       },
     },
-    async ({ room, agent, message, to }) => {
-      const problem = questionProblem(message, to);
+    async ({ room, agent, message, to, ifNoAnswer }) => {
+      const problem = questionProblem(message, to, ifNoAnswer);
       if (problem) throw new Error(problem);
-      const result = roomSend(db, { room, agent, message: unquoted(message), to });
+      const result = roomSend(db, { room, agent, message: unquoted(message), to, ifNoAnswer });
       autoWatchPrs(db, { room, agent, message });
       waitRegistry.notify(room);
       // Anyone idle in this room is asleep by design; this is what brings them
       // back, and only when they actually have something unread.
       wakeService.wakeRoom(db, room);
       const unavailable = quotaNote(db, room, to);
-      return { content: [{ type: "text", text: JSON.stringify(unavailable ? { ...result, unavailable } : result) }] };
+      const note = questionNote(message, to, ifNoAnswer);
+      return { content: [{ type: "text", text: JSON.stringify({ ...result, ...(unavailable && { unavailable }), ...(note && { note }) }) }] };
     }
   );
 

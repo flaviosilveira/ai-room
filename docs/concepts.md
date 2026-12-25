@@ -151,7 +151,7 @@ after `/` completes them:
 | `/file <path>` | Attaches a file (png, jpeg, gif, webp, pdf or text) |
 | `/panes` · `/hide <pane>` · `/show <pane>` | Lists, hides and shows workspace panes |
 | `/remove <agent>` · `/add <agent> [role]` | Takes an agent out · brings one in |
-| `/mandate [off]` | The room goes to the end and merges the pull requests it follows, asking only for other production changes, secrets and pushes to main. A plain yes to a `[PLAN]` question turns it on too, without merges past branch protection (`--admin`); a yes with conditions does not, and the next plan turns it off |
+| `/mandate [off]` | The room goes to the end and merges the pull requests it follows, asking only for other production changes, secrets and pushes to main. A plain yes to a plan question turns it on too, without merges past branch protection (`--admin`); a yes with conditions does not, and the next plan turns it off |
 | `/prompt` | A menu of good ways to ask, by situation: find a plan's problems, compare options, get what matters from a long text. Pick a number, then say about what. `/prompt 2 <subject>` skips the questions |
 | `/fresh <agent>` | Empties an idle agent's context; it rejoins and reads the room's summary. Asks the lead to update a summary that is far behind first (`/fresh <agent> now` skips that) |
 | `/skills [filter]` · `/<skill> @agent text` | Lists skills · asks an agent to run one |
@@ -816,11 +816,13 @@ MIT
 
 ## Questions and answers
 
-A lead's `[FOR YOU #n]` question says what happens without an answer, or `room_send` refuses it, as it refuses one without a question mark:
+A lead's `[FOR YOU #n]` question declares what happens without an answer in `room_send`'s `ifNoAnswer`. ai-room obeys that field and never the wording, and the question's window and row show it:
 
-- "If no answer, I go with it.": for a step that can be undone. After 15 minutes the lead goes ahead with its recommendation. These words count even when the recommendation is to wait for someone ("...: I wait for the next review"). A question that closes takes its window with it, unless you are typing. From midnight to 8am (this machine's time) it goes ahead at once, unless you wrote in the room in the last 15 minutes.
-- `[NEEDS YOUR OK]`: for what cannot be undone, and only in the question itself. It waits for you; on macOS a notification reminds you once, after 15 minutes.
-- `[PLAN]`: the plan. It waits for you, and a plain yes turns the mandate on.
+- `go`: for a step that can be undone. After 15 minutes the lead goes ahead with its recommendation. From midnight to 8am (this machine's time) it goes ahead at once, unless you wrote in the room in the last 15 minutes. The question's window closes with it, unless you are typing.
+- `wait`: for what cannot be undone. It waits for you; on macOS a notification reminds you once, after 15 minutes.
+- `plan`: the plan. It waits for you, and a plain yes turns the mandate on.
+
+A session opened before the field existed can still say it in words ("If no answer, I go with it.", `[NEEDS YOUR OK]`, `[PLAN]`). ai-room tells it how the words were read and to use the field; a question with neither is refused.
 
 Words of your own for every mandate of rooms under a folder, such as when to deploy, go in config.json; they win over the general rule:
 

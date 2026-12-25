@@ -3,6 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import type { Transform } from "node:stream";
+import type { IfNoAnswer } from "./store.js";
 import readline from "node:readline/promises";
 import { openDb, defaultDbPath } from "./db/index.js";
 import { VERSION } from "./version.js";
@@ -829,7 +830,7 @@ async function askQuestions(session: string): Promise<void> {
   if (!room) return;
   const base = `http://127.0.0.1:${port()}`;
   const later = new Set<number>();
-  const { Composer, draftAttachments, mentionedFiles, copyables, copyLabel, answerApprovals } = await import("./console.js");
+  const { Composer, draftAttachments, mentionedFiles, copyables, copyLabel, answerApprovals, withoutYou } = await import("./console.js");
   const { createPasteStream, DISABLE_BRACKETED_PASTE } = await import("./paste.js");
   const composer = new Composer();
   const pasteStream = process.stdin.isTTY ? createPasteStream({ backspaceWidth: (): number => composer.backspaceWidth(rl.line.slice(0, rl.cursor)) }) : null;
@@ -843,7 +844,7 @@ async function askQuestions(session: string): Promise<void> {
   rl.on("SIGINT", () => process.exit(0));
   const openNow = async () => {
     const { questions = [] } = (await (await fetch(`${base}/questions?room=${encodeURIComponent(room)}`)).json()) as {
-      questions?: { n: number; messageId: number; agent: string; text: string; context?: string[] }[];
+      questions?: { n: number; messageId: number; agent: string; text: string; context?: string[]; ifNoAnswer?: IfNoAnswer | null; goesAt?: number }[];
     };
     return questions;
   };
@@ -868,6 +869,7 @@ async function askQuestions(session: string): Promise<void> {
       const pieces = copyables(all);
       const listed = (items: string[]) => items.map((item, i) => `[${i + 1}] ${copyLabel(item)}`).join("  ");
       const actions = [
+        `WITHOUT YOU  ${withoutYou(next)}`,
         `COPY  ${pieces.length ? `${listed(pieces)}  ` : ""}· /copy N, /copy alone = whole message`,
         ...(files.length ? [`OPEN  ${listed(files.map((file) => path.relative(process.cwd(), file) || file))}  · /open N`] : []),
         "Enter = later",

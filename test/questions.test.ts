@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { openDb } from "../src/db/index.js";
 import { requestApproval } from "../src/approvals.js";
 import { watchPr } from "../src/prwatch.js";
-import { expireQuestions, overdueQuestions, openQuestions, questionProblem, roomCharter, roomHistory, roomBriefing, roomSetCharter, setRoomMandate, typeMandate, roomJoin, roomSend, unquoted } from "../src/store.js";
+import { expireQuestions, overdueQuestions, openQuestions, questionNote, questionProblem, roomCharter, roomHistory, roomBriefing, roomSetCharter, setRoomMandate, typeMandate, roomJoin, roomSend, unquoted } from "../src/store.js";
 import { tmuxConfig } from "../src/session.js";
 
 describe("questions for the human", () => {
@@ -123,6 +123,31 @@ describe("a question the lead can go ahead on", () => {
     db.close();
   });
 
+  it("obeys the field and not the words", () => {
+    const db = setup(at(14));
+    const ask = (message: string, ifNoAnswer: "go" | "wait" | "plan") => {
+      expect(questionProblem(message, ["human"], ifNoAnswer)).toBeNull();
+      roomSend(db, { room: "r", agent: "claude", message, to: ["human"], ifNoAnswer });
+    };
+    ask("[FOR YOU #6] Message the reviewer? If no answer, I wait for them.", "go");
+    ask("[FOR YOU #7] Deploy? If no answer, I go with it.", "wait");
+    ask("[FOR YOU #8] Done when it ships. If no answer, I go with it.", "plan");
+    db.prepare("UPDATE messages SET created_at = ?").run(at(14));
+    expect(openQuestions(db, "r", at(14, 1)).find((q) => q.n === 6)).toMatchObject({ ifNoAnswer: "go", goesAt: at(14, 15) });
+    expireQuestions(db, at(14, 15));
+    expect(openQuestions(db, "r", at(14, 16)).map((q) => [q.n, q.ifNoAnswer])).toEqual([[2, "wait"], [4, "plan"], [5, "wait"], [7, "wait"], [8, "plan"]]);
+    db.close();
+  });
+
+  it("refuses a field that contradicts the tag, or that is not on a question to the human", () => {
+    expect(questionProblem("[FOR YOU #1] Deploy? [NEEDS YOUR OK]", ["human"], "go")).toContain("Keep the one you mean");
+    expect(questionProblem("Deploy?", ["human"], "wait")).toContain("[FOR YOU #n]");
+    expect(questionProblem("[FOR YOU #1] Deploy?", ["codex"], "wait")).toContain("only for a question to the human");
+    expect(questionNote("[FOR YOU #1] Go? If no answer, I go with it.")).toContain('"go"');
+    expect(questionNote("[FOR YOU #1] Go?", ["human"], "go")).toBeNull();
+    expect(questionNote("All green.")).toBeNull();
+  });
+
   it("reminds once about the ones only the human can answer", () => {
     const db = setup(at(14));
     expireQuestions(db, at(14, 15));
@@ -147,14 +172,14 @@ describe("a question the lead can go ahead on", () => {
   });
 
   it("has to say what happens without an answer", () => {
-    expect(questionProblem("[FOR YOU #1] Ship it? Recommendation: yes.")).toContain("[NEEDS YOUR OK]");
+    expect(questionProblem("[FOR YOU #1] Ship it? Recommendation: yes.")).toContain("ifNoAnswer");
     for (const ok of ["[FOR YOU #1] Ship it? [NEEDS YOUR OK]", "[FOR YOU #1] Ship it? Sem resposta, sigo.", "[FOR YOU #1] [PLAN] Go?", "Is it green?", "[CLOSED #1] ok?"]) {
       expect([ok, questionProblem(ok)]).toEqual([ok, null]);
     }
-    expect(questionProblem("[FOR YOU #6] Two ways to post the fee. Recommendation: b")).toContain("question mark");
-    expect(questionProblem("**[FOR YOU #6]** Recommendation: b [NEEDS YOUR OK]")).toContain("question mark");
+    expect(questionProblem("[FOR YOU #6] Two ways to post the fee. Recommendation: b")).toContain("asks nothing");
+    expect(questionProblem("**[FOR YOU #6]** Recommendation: b [NEEDS YOUR OK]")).toContain("asks nothing");
     expect(questionProblem("Next: merge, deploy, production batches as [NEEDS YOUR OK].")).toContain("plain words");
-    expect(questionProblem("[FOR YOU #7] Drop the table? [WAITS]")).toContain("[NEEDS YOUR OK]");
+    expect(questionProblem("[FOR YOU #7] Drop the table? [WAITS]")).toContain("ifNoAnswer");
     expect(questionProblem("[WAITS] is the old name", ["codex"])).toBeNull();
     expect(questionProblem("Correction to [FOR YOU #6]: the total is 664.04.")).toBeNull();
     expect(questionProblem("codex, what about [FOR YOU #1]?", ["codex"])).toBeNull();
@@ -177,6 +202,15 @@ describe("a plain yes to the plan", () => {
 
   it("turns the mandate on", () => {
     for (const yes of ["#7 a", "#7 1", "sim, pode fazer", "ok", "Pode seguir", "#7: vamos", "#6 b\n#7 a"]) expect([yes, mandateAfter(yes)]).toEqual([yes, true]);
+  });
+
+  it("knows the plan by the field", () => {
+    const db = openDb(":memory:");
+    roomJoin(db, { room: "r", agent: "claude", role: "lead" });
+    roomSend(db, { room: "r", agent: "claude", message: "[FOR YOU #1] a) go, to the end", to: ["human"], ifNoAnswer: "plan" });
+    roomSend(db, { room: "r", agent: "human", origin: "human", message: "#1 a" });
+    expect(roomCharter(db, "r")?.mandate).toBe(true);
+    db.close();
   });
 
   it("does not when the yes has conditions, is not a yes, or is to something else", () => {

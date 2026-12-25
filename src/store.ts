@@ -311,6 +311,7 @@ export function roomSend(
     /** Uploaded to this room beforehand; they become part of this one message. */
     attachmentIds?: string[];
     to?: string[];
+    ifNoAnswer?: IfNoAnswer;
   }
 ): MessageInfo {
   const to = [...new Set((params.to ?? []).map((name) => name.trim()).filter(Boolean))];
@@ -323,7 +324,9 @@ export function roomSend(
   ensureParticipant(db, params.room, params.agent, null, false, null, false);
 
   const plan = origin === "human" && params.agent === "human" ? approvedPlan(db, params.room, params.message) : null;
-  const newPlan = origin === "agent" && params.message.includes(PLAN) && asksHuman(params.message);
+  const question = origin === "agent" && asksHuman(params.message, params.ifNoAnswer);
+  const ifNoAnswer = question ? (params.ifNoAnswer ?? impliedAnswer(params.message)) : null;
+  const newPlan = ifNoAnswer === "plan";
 
   const now = Date.now();
   // One message and its attachments land together or not at all: a reader
@@ -337,10 +340,10 @@ export function roomSend(
     }
     const inserted = db
       .prepare(
-        `INSERT INTO messages (room, agent, origin, content, created_at, recipients)
-         VALUES (?, ?, ?, ?, ?, ?)`
+        `INSERT INTO messages (room, agent, origin, content, created_at, recipients, if_no_answer)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`
       )
-      .run(params.room, params.agent, origin, params.message, now, to.length ? JSON.stringify(to) : null);
+      .run(params.room, params.agent, origin, params.message, now, to.length ? JSON.stringify(to) : null, ifNoAnswer);
     attachmentIds.forEach((id, position) => {
       db.prepare(
         `INSERT INTO message_attachments (message_id, attachment_id, position) VALUES (?, ?, ?)`
@@ -1061,11 +1064,18 @@ export function touchWake(
   );
 }
 
+/** What the asker does when the human does not answer: goes ahead, waits, or waits with the plan. */
+export const IF_NO_ANSWER = ["go", "wait", "plan"] as const;
+export type IfNoAnswer = (typeof IF_NO_ANSWER)[number];
+
 export interface OpenQuestion {
   n: number;
   messageId: number;
   agent: string;
   text: string;
+  ifNoAnswer: IfNoAnswer | null;
+  /** When the asker goes ahead alone, for a "go" question. */
+  goesAt?: number;
   /** What the asker said since the human last spoke: a question often points at "the plan above". */
   context?: string[];
 }
@@ -1089,15 +1099,23 @@ const OLD_NEEDS_OK = "[WAITS]";
 const WAITS_FOR_ANSWER = new RegExp(`${GOES_AHEAD.source}[^.?!\\n]*\\b(?:wait|hold|stop|espero|esperamos|aguardo|aguardamos|paro|paramos)\\b`, "i");
 /** The words the charter asks for win over a "wait" after them: the recommendation itself may be to wait for someone. */
 const GOES_WITH_IT = /\bif no answer,? i(?:['’]ll| will)? go with it\b/i;
-const onlyHuman = (text: string) =>
-  text.includes(PLAN) || text.includes(NEEDS_OK) || text.includes(OLD_NEEDS_OK) || (WAITS_FOR_ANSWER.test(text) && !GOES_WITH_IT.test(text));
+/**
+ * What the wording says, for an asker that does not send `ifNoAnswer`: sessions
+ * opened before the field existed, and questions already stored.
+ */
+function impliedAnswer(text: string): IfNoAnswer | null {
+  if (text.includes(PLAN)) return "plan";
+  if (text.includes(NEEDS_OK) || text.includes(OLD_NEEDS_OK)) return "wait";
+  if (WAITS_FOR_ANSWER.test(text) && !GOES_WITH_IT.test(text)) return "wait";
+  return GOES_AHEAD.test(text) ? "go" : null;
+}
 const ANSWER_WINDOW_MS = 15 * 60_000;
 /** Local hours when the human sleeps and nothing is gained by waiting. */
 const NIGHT = { from: 0, to: 8 };
 /** The human may come back to a plan days later. */
 const PLAN_TTL_MS = 14 * 24 * 3_600_000;
 
-const asksHuman = (text: string) => text.includes("?") && numbers(text, QUESTION).length > 0;
+const asksHuman = (text: string, declared?: IfNoAnswer) => Boolean(declared || text.includes("?")) && numbers(text, QUESTION).length > 0;
 
 /**
  * Quoted text is nearly always something for the human to paste elsewhere, where
@@ -1131,33 +1149,39 @@ export function unquoted(message: string): string {
 /** A message that opens with the tag is meant as a question, even when its "?" was forgotten. */
 const OPENS_AS_QUESTION = /^[\s*_]*\[FOR YOU #\d+\]/;
 
+const FIELD = 'ifNoAnswer: "go" (it can be undone: you go ahead with your recommendation), "wait" (production, money, data, a message to someone outside) or "plan" (the plan)';
+
 /** Every question says what happens without an answer, or the room stops on it for nothing. */
-export function questionProblem(message: string, to?: string[]): string | null {
-  if (to?.length && !to.includes("human")) return null;
-  if (message.includes(OLD_NEEDS_OK)) {
-    return `Not sent: ${OLD_NEEDS_OK} is now ${NEEDS_OK}, and it goes only in the [FOR YOU #n] question itself. In a plan or an update say it in plain words, such as "I will ask for your ok before each batch". Then send it again.`;
+export function questionProblem(message: string, to?: string[], declared?: IfNoAnswer): string | null {
+  if (to?.length && !to.includes("human")) {
+    return declared ? 'Not sent: ifNoAnswer is only for a question to the human. Leave it out, or add "human" to `to`.' : null;
+  }
+  if (declared) {
+    if (!numbers(message, QUESTION).length) return "Not sent: a question to the human starts with [FOR YOU #n], n counting up in this room. If this is an update, send it without ifNoAnswer.";
+    const tagged = message.includes(PLAN) ? "plan" : message.includes(NEEDS_OK) ? "wait" : declared;
+    return tagged === declared ? null : `Not sent: ifNoAnswer says "${declared}" and the tag in the text says "${tagged}". Keep the one you mean.`;
+  }
+  if (message.includes(OLD_NEEDS_OK) || (message.includes(NEEDS_OK) && !asksHuman(message) && !OPENS_AS_QUESTION.test(message))) {
+    return `Not sent: a question that needs the human's ok is a [FOR YOU #n] with ifNoAnswer: "wait". In a plan or an update say it in plain words, such as "I will ask for your ok before each batch". Then send it again.`;
   }
   if (OPENS_AS_QUESTION.test(message) && !message.includes("?")) {
     return (
-      "Not sent: without a question mark this never reaches the human's questions, and the room would wait for nothing. " +
-      `If you need an answer, ask it with a "?" and say what happens without one: "If no answer, I go with it.", ${NEEDS_OK} or ${PLAN}. ` +
-      "If it is an update, send it again without the [FOR YOU] tag."
+      "Not sent: this opens as a question but asks nothing, and the room would wait for nothing. " +
+      `If you need an answer, send it with ${FIELD}. If it is an update, send it again without the [FOR YOU] tag.`
     );
   }
-  if (!asksHuman(message)) {
-    return message.includes(NEEDS_OK)
-      ? `Not sent: ${NEEDS_OK} goes only in a [FOR YOU #n] question with a "?". If you need the ok now, ask it that way; if this is a plan or an update, say it in plain words, such as "I will ask for your ok before each batch".`
-      : null;
-  }
-  if (GOES_AHEAD.test(message) || onlyHuman(message)) return null;
-  return (
-    "Not sent: say what happens if the human does not answer. If the step can be undone, give your recommendation and end with " +
-    `"If no answer, I go with it."; if it cannot (production, money, data, a message to someone outside), add ${NEEDS_OK}; if it is the plan, add ${PLAN}. Then send it again.`
-  );
+  if (!asksHuman(message) || impliedAnswer(message)) return null;
+  return `Not sent: say what happens if the human does not answer, with ${FIELD}. Then send it again.`;
+}
+
+/** For an asker that still says it in words, which can be misread. */
+export function questionNote(message: string, to?: string[], declared?: IfNoAnswer): string | null {
+  if (declared || (to?.length && !to.includes("human")) || !asksHuman(message)) return null;
+  return `Read from the wording as ifNoAnswer: "${impliedAnswer(message)}". Next time set the field on room_send; words can be misread. If this is wrong, send [CLOSED #n] and ask again with the field.`;
 }
 
 /**
- * A question that says "If no answer, I go with it" closes after 15 minutes,
+ * A "go" question closes after 15 minutes,
  * or at once at night unless the human is around, and the asker is woken to go
  * ahead with its recommendation. Returns the rooms it wrote to.
  */
@@ -1165,18 +1189,16 @@ export function expireQuestions(db: Database.Database, now = Date.now()): string
   const rooms = db
     .prepare("SELECT DISTINCT room FROM messages WHERE created_at > ? AND content LIKE '%[FOR YOU #%'")
     .all(now - QUESTION_TTL_MS) as { room: string }[];
-  const askedAt = db.prepare("SELECT created_at FROM messages WHERE id = ?");
   const humanAt = db.prepare("SELECT MAX(created_at) AS at FROM messages WHERE room = ? AND agent = 'human'");
   const hour = new Date(now).getHours();
   const night = hour >= NIGHT.from && hour < NIGHT.to;
   const touched: string[] = [];
   for (const { room } of rooms) {
     for (const question of openQuestions(db, room, now)) {
-      if (!GOES_AHEAD.test(question.text) || onlyHuman(question.text)) continue;
-      const { created_at } = askedAt.get(question.messageId) as { created_at: number };
+      if (!question.goesAt) continue;
       const { at } = humanAt.get(room) as { at: number | null };
       const asleep = night && now - (at ?? 0) > ANSWER_WINDOW_MS;
-      if (!asleep && now < created_at + ANSWER_WINDOW_MS) continue;
+      if (!asleep && now < question.goesAt) continue;
       roomSend(db, {
         room,
         agent: "ai-room",
@@ -1211,11 +1233,11 @@ export function overdueQuestions(db: Database.Database, since: number, now = Dat
 export function openQuestions(db: Database.Database, room: string, now = Date.now(), ttl = QUESTION_TTL_MS): OpenQuestion[] {
   const asked = db
     .prepare(
-      `SELECT id, agent, content FROM messages
+      `SELECT id, agent, content, created_at, if_no_answer FROM messages
         WHERE room = ? AND agent != 'human' AND created_at > ? AND (content LIKE '%[FOR YOU #%' OR content LIKE '%[CLOSED #%')
         ORDER BY id`
     )
-    .all(room, now - ttl) as { id: number; agent: string; content: string }[];
+    .all(room, now - ttl) as { id: number; agent: string; content: string; created_at: number; if_no_answer: IfNoAnswer | null }[];
   if (!asked.length) return [];
   const replies = db
     .prepare(`SELECT id, content FROM messages WHERE room = ? AND agent = 'human' AND id > ? ORDER BY id`)
@@ -1229,9 +1251,12 @@ export function openQuestions(db: Database.Database, room: string, now = Date.no
     if ("ask" in event && event.ask) {
       for (const n of numbers(event.ask.content, CLOSED)) open.delete(n);
       // Without a question mark it is an update wearing the tag; the human has nothing to answer.
-      if (!event.ask.content.includes("?")) continue;
-      for (const n of numbers(event.ask.content, QUESTION)) {
-        open.set(n, { n, messageId: event.ask.id, agent: event.ask.agent, text: event.ask.content.trim() });
+      const { id: messageId, agent, content, created_at, if_no_answer } = event.ask;
+      if (!asksHuman(content, if_no_answer ?? undefined)) continue;
+      const ifNoAnswer = if_no_answer ?? impliedAnswer(content);
+      const goesAt = ifNoAnswer === "go" ? { goesAt: created_at + ANSWER_WINDOW_MS } : {};
+      for (const n of numbers(content, QUESTION)) {
+        open.set(n, { n, messageId, agent, text: content.trim(), ifNoAnswer, ...goesAt });
       }
     } else if ("reply" in event && event.reply !== undefined) {
       // Commands and the console's own approval notices are not answers.
@@ -1264,7 +1289,7 @@ const RESERVED = /\?|(?<!\p{L})(?:mas|por[eé]m|exceto|menos|antes|n[aã]o|esper
 function approvedPlan(db: Database.Database, room: string, message: string): OpenQuestion | null {
   if (NOTICE.test(message)) return null;
   const open = openQuestions(db, room, Date.now(), PLAN_TTL_MS);
-  const plans = open.filter((question) => question.text.includes(PLAN));
+  const plans = open.filter((question) => question.ifNoAnswer === "plan");
   if (!plans.length) return null;
   for (const part of message.trim().split(/(?:^|\s)(?=#\d+\b)/)) {
     const [, n, said] = /^(?:#(\d+)\b)?[\s:,.-]*([\s\S]*)$/.exec(part.trim()) ?? [];

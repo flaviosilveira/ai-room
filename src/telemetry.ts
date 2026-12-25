@@ -57,7 +57,7 @@ export function telemetry(db: Database.Database, sinceMs: number, now = Date.now
   const humanDecided = approvals.filter((a) => a.decided_by === "human" && a.decided_at);
 
   const asked = db
-    .prepare("SELECT room, COUNT(*) AS n FROM messages WHERE created_at > ? AND agent != 'human' AND content LIKE '%[FOR YOU #%' AND content LIKE '%?%' GROUP BY room")
+    .prepare("SELECT room, COUNT(*) AS n FROM messages WHERE created_at > ? AND agent != 'human' AND content LIKE '%[FOR YOU #%' AND (if_no_answer IS NOT NULL OR content LIKE '%?%') GROUP BY room")
     .all(since) as { room: string; n: number }[];
   const askedByRoom = new Map(asked.map((a) => [a.room, a.n]));
   const closedByDeadline = (db
